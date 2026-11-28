@@ -265,7 +265,7 @@ class FlexibleWorkoutDeviceTest {
     fun extraWorkoutLogsWithoutTargetsShowsInHistoryAndNeverCountsForTheWeek() {
         val repo = repository()
         launch(repo)
-        rule.onNodeWithTag("start-empty").performScrollTo().assertTextContains("Start empty workout").performClick()
+        rule.onNodeWithTag("start-empty").scrollClearOfChrome(rule).assertTextContains("Start empty workout").performClick()
         rule.waitUntil(5_000) { repo.state.value.activeWorkoutId != null }
         rule.waitForIdle()
         active(repo).let {
@@ -345,7 +345,7 @@ class FlexibleWorkoutDeviceTest {
         rule.onNodeWithText("History").performClick()
         rule.onNodeWithTag("history-workouts").performScrollToNode(hasText("Outside the plan · 1 working set"))
         rule.onNodeWithText("Outside the plan · 1 working set").assertExists()
-        rule.onNodeWithText(EXTRA_WORKOUT_NAME).performClick()
+        rule.onNodeWithText(EXTRA_WORKOUT_NAME).clearOfChrome(rule).performClick()
         rule.onNodeWithText("Outside the plan").assertExists()
         rule.onNodeWithTag("week-credit-toggle").assertDoesNotExist()
         rule.onNodeWithContentDescription(", No target", substring = true).assertExists()
@@ -357,7 +357,7 @@ class FlexibleWorkoutDeviceTest {
     fun emptyExtraWorkoutCannotFinishButCanBeDiscarded() {
         val repo = repository()
         launch(repo)
-        rule.onNodeWithTag("start-empty").performScrollTo().performClick()
+        rule.onNodeWithTag("start-empty").scrollClearOfChrome(rule).performClick()
         rule.waitUntil(5_000) { repo.state.value.activeWorkoutId != null }
         rule.waitForIdle()
         clickFinish()
@@ -380,7 +380,7 @@ class FlexibleWorkoutDeviceTest {
     fun warmUpOnlyExtraWorkoutFinishesAndStaysInHistory() {
         val repo = repository()
         launch(repo)
-        rule.onNodeWithTag("start-empty").performScrollTo().performClick()
+        rule.onNodeWithTag("start-empty").scrollClearOfChrome(rule).performClick()
         rule.waitUntil(5_000) { repo.state.value.activeWorkoutId != null }
         rule.waitForIdle()
         rule.onNodeWithTag("add-first-exercise").performClick()
@@ -436,7 +436,7 @@ class FlexibleWorkoutDeviceTest {
         rule.onNodeWithText("History").performClick()
         rule.onNodeWithTag("history-workouts").performScrollToNode(hasText("Outside the plan · 0 working sets, 1 warm-up set"))
         rule.onNodeWithText("Outside the plan · 0 working sets, 1 warm-up set").assertExists()
-        rule.onNodeWithText(EXTRA_WORKOUT_NAME).performClick()
+        rule.onNodeWithText(EXTRA_WORKOUT_NAME).clearOfChrome(rule).performClick()
         rule.onNodeWithText("0 working sets, 1 warm-up set", substring = true).assertExists()
         val list = rule.onNode(hasScrollToIndexAction())
         list.performScrollToNode(hasTestTag("week-credit"))
@@ -484,7 +484,7 @@ class FlexibleWorkoutDeviceTest {
         // The choice stays the user's in History: taking it back leaves the workout partial, and it can be redone.
         rule.onNodeWithText("History").performClick()
         rule.onNodeWithTag("history-workouts").performScrollToNode(hasText("Upper"))
-        rule.onNodeWithText("Upper", substring = false).performClick()
+        rule.onNodeWithText("Upper", substring = false).clearOfChrome(rule).performClick()
         val list = rule.onNode(hasScrollToIndexAction())
         list.performScrollToNode(hasTestTag("week-credit-toggle"))
         rule.onNodeWithTag("week-credit-toggle").assertIsOn().performClick()
@@ -770,7 +770,7 @@ class FlexibleWorkoutDeviceTest {
         launch(repo)
         rule.onNodeWithText("History").performClick()
         rule.onNodeWithTag("history-workouts").performScrollToNode(hasText("Upper"))
-        rule.onNodeWithText("Upper", substring = false).performClick()
+        rule.onNodeWithText("Upper", substring = false).clearOfChrome(rule).performClick()
         val list = rule.onNode(hasScrollToIndexAction())
         list.performScrollToNode(hasTestTag("history-add-exercise"))
         rule.onNodeWithTag("history-add-exercise").performClick()
@@ -844,7 +844,7 @@ class FlexibleWorkoutDeviceTest {
         val snapshot = active(repo)
         launch(repo)
         rule.onNodeWithText("Plan", substring = false).performClick()
-        rule.onNodeWithTag("plan-add-intro-upper").performScrollTo().assertTextContains("Add exercise to Upper")
+        rule.onNodeWithTag("plan-add-intro-upper").scrollClearOfChrome(rule).assertTextContains("Add exercise to Upper")
             .performClick()
         pick("face pull", "face-pull")
         assertDialogShows("Add to Upper")
@@ -867,7 +867,7 @@ class FlexibleWorkoutDeviceTest {
         rule.onNodeWithTag("plan-addition-${addition.id}").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("8 exercises · 16 working sets · in progress").assertExists()
 
-        rule.onNodeWithTag("plan-slot-intro-chest").performScrollTo().performClick()
+        rule.onNodeWithTag("plan-slot-intro-chest").scrollClearOfChrome(rule).performClick()
         rule.onNodeWithTag("plan-remove-slot").performScrollTo().performClick()
         assertDialogShows("Remove Machine chest press?")
         rule.onNodeWithTag("confirm-button").performClick()
@@ -897,7 +897,7 @@ class FlexibleWorkoutDeviceTest {
         systemFontScale(2f)
         val repo = repository()
         launch(repo)
-        rule.onNodeWithTag("start-empty").performScrollTo().performClick()
+        rule.onNodeWithTag("start-empty").scrollClearOfChrome(rule).performClick()
         rule.waitUntil(5_000) { repo.state.value.activeWorkoutId != null }
         rule.waitForIdle()
         assertWhole("add-first-exercise")
@@ -1024,7 +1024,7 @@ class FlexibleWorkoutDeviceTest {
         }
         launch(repo)
         rule.onNodeWithText("Plan", substring = false).performClick()
-        rule.onNodeWithTag("plan-addition-add-face").performScrollTo().performClick()
+        rule.onNodeWithTag("plan-addition-add-face").scrollClearOfChrome(rule).performClick()
         assertDialogShows("Cable face pull · Upper")
         rule.onNodeWithText("Same movement").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("Reverse pec deck").performScrollTo().performClick()

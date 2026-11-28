@@ -164,8 +164,18 @@ internal fun ScreenScaffold(
     val actionsBelow = !iconOnlyActions && density.fontScale > 1.3f
     val inset = remember { HeaderInset() }
     inset.page = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    val bottomInset = LocalBottomInset.current
+    val appGlass = LocalAppBottomGlass.current
+    val largeText = density.fontScale > 1.3f
+    val bottomFeatherDp = if (largeText) BOTTOM_GLASS_FEATHER_LARGE else BOTTOM_GLASS_FEATHER
+    val bottomGlassGeom = remember {
+        object {
+            var fullTop by androidx.compose.runtime.mutableIntStateOf(0)
+            var featherPx by androidx.compose.runtime.mutableIntStateOf(0)
+        }
+    }
     val page = MaterialTheme.colorScheme.surface
-    // The header is drawn over the page: the body that sits first under it reaches up beneath the glass.
+    // The header and bottom glass are drawn over the page inside the same Layout as the recorded body column.
     Layout(
         modifier = modifier
             .fillMaxSize()
@@ -174,15 +184,19 @@ internal fun ScreenScaffold(
             CompositionLocalProvider(LocalHeaderInset provides inset) {
                 Column(
                     Modifier
+                        .layoutId("scaffold-body")
                         .fillMaxWidth()
                         .onPlaced { inset.column = it }
-                        .recordsPageFor(inset),
+                        .recordsPageFor(inset, bottomInset),
                     content = content
                 )
             }
             // The header lines up with the centered, width-capped body on wide windows.
-            if (!compactLandscape) Box(Modifier.fillMaxWidth().then(CoversThePageBeneath).testTag("screen-header"), contentAlignment = Alignment.TopCenter) {
-                HeaderGlass(page, inset, large = density.fontScale > 1.3f, modifier = Modifier.matchParentSize())
+            if (!compactLandscape) Box(
+                Modifier.layoutId("scaffold-header").fillMaxWidth().then(CoversThePageBeneath).testTag("screen-header"),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                HeaderGlass(page, inset, large = largeText, modifier = Modifier.matchParentSize())
                 CollapsingHeader(
                     collapse, topLevel = onBack == null, actionsBelow = actionsBelow,
                     compactScale = with(density) { typography.titleLarge.fontSize.toPx() / typography.headlineLarge.fontSize.toPx() },
@@ -222,18 +236,47 @@ internal fun ScreenScaffold(
                     }
                 }
             }
+            if (appGlass != null && bottomInset != null && appGlass.shows) {
+                BottomGlass(
+                    page = page,
+                    inset = inset,
+                    fadeFraction = { bottomInset.fadeFraction() },
+                    alpha = appGlass.alpha,
+                    featherPx = { bottomGlassGeom.featherPx },
+                    glassTopInScaffold = { bottomGlassGeom.fullTop.toFloat() },
+                    occludeModifier = (if (appGlass.interactive) OccludesThePageBeneath else INERT)
+                        .testTag("bottom-glass"),
+                    modifier = Modifier.layoutId("scaffold-bottom-glass")
+                )
+            }
         }
     ) { measurables, constraints ->
         val width = constraints.maxWidth
         val height = constraints.maxHeight
-        val header = measurables.getOrNull(1)?.measure(constraints.copy(minWidth = width, minHeight = 0))
+        val bodyMeasurable = measurables.first { it.layoutId == "scaffold-body" }
+        val headerMeasurable = measurables.firstOrNull { it.layoutId == "scaffold-header" }
+        val bottomGlassMeasurable = measurables.firstOrNull { it.layoutId == "scaffold-bottom-glass" }
+        val header = headerMeasurable?.measure(constraints.copy(minWidth = width, minHeight = 0))
         val top = header?.height ?: 0
         if (inset.height != top) inset.height = top
-        val body = measurables[0].measure(androidx.compose.ui.unit.Constraints.fixed(width, (height - top).coerceAtLeast(0)))
+        val body = bodyMeasurable.measure(androidx.compose.ui.unit.Constraints.fixed(width, (height - top).coerceAtLeast(0)))
+        val bottomGlass = if (bottomGlassMeasurable != null && appGlass != null) {
+            val glassTopInScaffold = (appGlass.top - appGlass.topInset).coerceAtLeast(0)
+            val glassBottomInScaffold = (appGlass.bottom - appGlass.topInset).coerceAtLeast(glassTopInScaffold)
+            val glassHeight = (glassBottomInScaffold - glassTopInScaffold).coerceAtLeast(0)
+            val desiredFeatherPx = bottomFeatherDp.roundToPx()
+            val fullGlassTop = (glassTopInScaffold - desiredFeatherPx).coerceAtLeast(0)
+            val actualFeatherPx = (glassTopInScaffold - fullGlassTop).coerceAtLeast(0)
+            val fullGlassHeight = glassHeight + actualFeatherPx
+            if (bottomGlassGeom.fullTop != fullGlassTop) bottomGlassGeom.fullTop = fullGlassTop
+            if (bottomGlassGeom.featherPx != actualFeatherPx) bottomGlassGeom.featherPx = actualFeatherPx
+            if (glassHeight > 0) bottomGlassMeasurable.measure(androidx.compose.ui.unit.Constraints.fixed(width, fullGlassHeight)) else null
+        } else null
         layout(width, height) {
-            // Placement order is drawing order: the header over the body.
+            // Placement order is drawing order: top and bottom frosted glass over the body.
             body.place(0, top)
             header?.place(0, 0)
+            bottomGlass?.place(0, bottomGlassGeom.fullTop)
         }
     }
 }

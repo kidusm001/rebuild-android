@@ -307,7 +307,7 @@ class AdaptiveUiTest {
                 RebuildApp(repo, FakePlatform(PlatformStatus(false, false, true)), clock = { FIXED_NOW })
             }
         }
-        rule.onNodeWithText("Resume workout").performScrollTo().performClick()
+        rule.onNodeWithText("Resume workout").scrollClearOfChrome(rule).performClick()
         rule.onNodeWithTag("log-set").performScrollTo().assertTextContains("Add mini-set")
         rule.onNodeWithTag("entry-reps").performScrollTo().performClick()
         // The keyboard settles before the field changes, as in assertImeEntryGeometry.

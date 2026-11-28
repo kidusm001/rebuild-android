@@ -214,18 +214,28 @@ internal fun Modifier.layerInsets(chrome: Chrome, route: String, live: Boolean):
     return padding(padding).consumeWindowInsets(padding).imePadding()
 }
 
-private enum class Part { LAYERS, GLASS, NAV, RAIL, WATCH, REST, FOOT, SNACK }
-
-/** Snapshot-backed feather height read in [BottomGlass] during draw and occlusion layout. */
-@Stable
-private class GlassFeather {
-    var px by mutableIntStateOf(0)
-}
+private enum class Part { LAYERS, NAV, RAIL, WATCH, REST, FOOT, SNACK }
 
 /**
- * The window: layers full size underneath, then the frosted bottom glass, the navigation overlay, the shared bars and
- * the snackbar. The chrome is measured first and written to [chrome], so the layers measured after it pad themselves
- * by this frame's values.
+ * Window-space bottom glass geometry computed once per frame by [AppFrame] (before layers measure) and consumed by
+ * [ScreenScaffold]'s sibling [BottomGlass] so the blur stays inside the same RenderNode subtree as [recordsPageFor].
+ */
+@Stable
+internal class AppBottomGlass {
+    var top by mutableIntStateOf(0)
+    var bottom by mutableIntStateOf(0)
+    var topInset by mutableIntStateOf(0)
+    var shows by mutableStateOf(false)
+    var interactive by mutableStateOf(true)
+    var alpha: () -> Float by mutableStateOf({ 1f })
+}
+
+internal val LocalAppBottomGlass = androidx.compose.runtime.staticCompositionLocalOf<AppBottomGlass?> { null }
+
+/**
+ * The window: layers full size underneath (each screen painting its own top/bottom frosted glass), then the navigation
+ * overlay, the shared bars and the snackbar. The chrome is measured first and written to [chrome], so the layers
+ * measured after it pad themselves by this frame's values.
  */
 @Composable
 internal fun AppFrame(
@@ -243,10 +253,7 @@ internal fun AppFrame(
 ) {
     val hasBars = restBar != null || (watchBar != null && targetRoute != Routes.WORKOUT)
     val barBacking = if (paintBarsBacking) Modifier.background(barsBase) else Modifier
-    val pageColor = androidx.compose.material3.MaterialTheme.colorScheme.surface
-    val largeText = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f
-    val glassFeatherDp = if (largeText) BOTTOM_GLASS_FEATHER_LARGE else BOTTOM_GLASS_FEATHER
-    val glassFeather = androidx.compose.runtime.remember { GlassFeather() }
+    val appGlass = androidx.compose.runtime.remember { AppBottomGlass() }
     val bottomNav = navBar != null && !chrome.wide
     // When phone nav sits beneath layers without floating bars, nav-only glass is hidden so layers can cover nav cleanly;
     // when floating bars ARE present (e.g. WorkoutDetail <-> History with RestBar), glass stays above layers behind the bars.
@@ -262,20 +269,14 @@ internal fun AppFrame(
         }
         (base * chrome.glassTransitionAlpha()).coerceIn(0f, 1f)
     }
+    appGlass.shows = glassShows
+    appGlass.interactive = chrome.navInteractive || hasBars
+    appGlass.alpha = glassAlpha
     Layout(
         modifier = modifier,
         content = {
-            Box(Modifier.layoutId(Part.LAYERS)) { layers() }
-            if (glassShows) {
-                BottomGlass(
-                    page = pageColor,
-                    fadeFraction = chrome::bottomFadeFraction,
-                    alpha = glassAlpha,
-                    featherPx = { glassFeather.px },
-                    occludeModifier = (if (chrome.navInteractive || hasBars) OccludesThePageBeneath else INERT)
-                        .testTag("bottom-glass"),
-                    modifier = Modifier.layoutId(Part.GLASS)
-                )
+            androidx.compose.runtime.CompositionLocalProvider(LocalAppBottomGlass provides appGlass) {
+                Box(Modifier.layoutId(Part.LAYERS)) { layers() }
             }
             if (navBar != null) Box(Modifier.layoutId(Part.NAV).then(if (chrome.navInteractive) Modifier else INERT)) { navBar() }
             if (rail != null) Box(Modifier.layoutId(Part.RAIL).then(if (chrome.navInteractive) Modifier else INERT)) { rail() }
@@ -343,13 +344,10 @@ internal fun AppFrame(
         val barsTopY = if (paintBarsBacking && !barsOnlyUnderBeneath) glassBottom
             else height - barsBottom - stackedBars + barTopGapPx
         val glassTop = minOf(navTopY, barsTopY).coerceIn(0, glassBottom)
-        val glassHeight = (glassBottom - glassTop).coerceAtLeast(0)
-        val desiredFeatherPx = glassFeatherDp.roundToPx()
-        val fullGlassTop = (glassTop - desiredFeatherPx).coerceAtLeast(0)
-        val actualFeatherPx = (glassTop - fullGlassTop).coerceAtLeast(0)
-        val fullGlassHeight = glassHeight + actualFeatherPx
-        val glass = if (glassHeight > 0) part(Part.GLASS)?.measure(Constraints.fixed(barsWidth, fullGlassHeight)) else null
-        if (glassFeather.px != actualFeatherPx) glassFeather.px = actualFeatherPx
+        val topInset = chrome.insetsOf(targetRoute).getTop(this)
+        if (appGlass.top != glassTop) appGlass.top = glassTop
+        if (appGlass.bottom != glassBottom) appGlass.bottom = glassBottom
+        if (appGlass.topInset != topInset) appGlass.topInset = topInset
 
         val layers = part(Part.LAYERS)!!.measure(Constraints.fixed(width, height))
         val snack = part(Part.SNACK)?.measure(loose)
@@ -359,14 +357,11 @@ internal fun AppFrame(
             // Placement order is drawing order.
             val beneath = chrome.navBeneath
             if (!beneath) layers.place(0, 0)
-            if (!beneath) glass?.placeRelative(railOffset, fullGlassTop)
             nav?.placeWithLayer(0, height - nav.height - navLift) { alpha = chrome.navAlpha() }
             // Relative placement: the rail and the bars beside it sit on the start side, where LayerPadding leaves room.
             rail?.placeRelativeWithLayer(0, 0) { alpha = chrome.navAlpha() }
             if (beneath) {
                 layers.place(0, 0)
-                // Above layers: wide mode with floating bars OR phone navBeneath with floating bars (e.g. WorkoutDetail <-> History).
-                if (chrome.wide || hasBars) glass?.placeRelative(railOffset, fullGlassTop)
             }
             var y = height - barsBottom
             foot?.placeRelativeWithLayer(railOffset, y) { alpha = if (chrome.wide) 1f else 1f - chrome.navShown.value }

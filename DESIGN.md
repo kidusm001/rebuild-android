@@ -103,9 +103,10 @@ Everything visual comes from `ui/theme/Theme.kt` and the shared components in
   deep-ink `Skip` so Log set and Resume workout stay the sole signal-amber
   CTAs; skipping cools the card to neutral paper/charcoal while the ringing alarm and Up
   next takeover ignite it to full `primaryContainer` amber). Scrolling pages glide behind
-  the floating bottom chrome under a matching translucent bottom glass veil
-  (page color at 91% uniformly across and beneath the floating pills, with a 20 dp
-  feathered top edge, 28 dp at large text, scaling continuously to zero at scroll end). The four tabs are built once, warmed
+  the floating bottom chrome under the same frosted glass pane as the top header
+  (2 dp blur on Android 12+ under the page color at 91% uniformly across and beneath
+  the floating pills, with a 20 dp feathered top edge, 28 dp at large text, scaling
+  continuously to zero at scroll end). The four tabs are built once, warmed
   in the background after launch, and kept: switching tabs shows an
   already-built screen with its scroll position and sub-tab, fading in over
   the one it replaces (which stays whole beneath it until covered). Pushed screens come in from the right and leave the way

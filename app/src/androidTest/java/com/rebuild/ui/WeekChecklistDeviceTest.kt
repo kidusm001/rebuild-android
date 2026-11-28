@@ -110,7 +110,7 @@ class WeekChecklistDeviceTest {
 
         rule.onNodeWithText("History").performClick()
         rule.onNodeWithTag("history-workouts").performScrollToNode(hasText("Upper A"))
-        rule.onNodeWithText("Upper A").performClick()
+        rule.onNodeWithText("Upper A").clearOfChrome(rule).performClick()
         rule.onNodeWithTag("week-credit-toggle").performScrollTo().assertIsOff().performClick()
         rule.waitUntil(5_000) { repo.state.value.workouts.single { it.id == partial.id }.countedForWeek }
         assertEquals(Action.SetWeekCredit(partial.id, true), repo.actions.single())
@@ -152,7 +152,7 @@ class WeekChecklistDeviceTest {
         assertEquals(listOf(upper), repo.state.value.workouts)
         assertTrue(repo.actions.isEmpty())
 
-        rule.onNodeWithContentDescription("Start Lower A (Thursday)").performScrollTo().performClick()
+        rule.onNodeWithContentDescription("Start Lower A (Thursday)").scrollClearOfChrome(rule).performClick()
         rule.waitUntil(5_000) { repo.state.value.activeWorkoutId != null }
         assertEquals(Action.StartWorkout("lower-a", now), repo.actions.single())
     }
