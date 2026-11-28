@@ -89,11 +89,50 @@ private val NAV_RAIL_ITEM_HEIGHT = 56.dp
 private val NAV_RAIL_ITEM_GAP = 4.dp
 private const val NAV_HOLD_MS = 140L
 private val NAV_SCRUB_CANCEL_DISTANCE = 88.dp
-private const val NAV_SCRUB_LIFT_SCALE = 1.05f
+private const val NAV_PILL_REST_WIDTH_FRACTION = 0.80f
+private const val NAV_PILL_DRAG_WIDTH_FRACTION = 1.12f
+private val NAV_PILL_REST_VERTICAL_INSET = 3.dp
+private val NAV_PILL_DRAG_VERTICAL_BLOOM = 7.dp
 private const val NAV_SCRUB_MAX_STRETCH = 0.06f
 private const val NAV_RUBBER_FACTOR = 0.14f
 private const val NAV_RUBBER_LIMIT = 0.10f
 private val TAB_LABELS = Tab.entries.map { it.label }
+
+internal data class NavPillRect(val left: Float, val top: Float, val width: Float, val height: Float)
+
+/**
+ * Computes the floating highlight pill bounds inside the inner nav row: compact at rest (`expand = 0`), swelling
+ * larger while actively held or dragged (`expand = 1`, plus optional velocity [stretch]), and shrinking back down as
+ * it settles onto the newly highlighted tab.
+ */
+internal fun computeNavPillRect(
+    rowWidth: Float,
+    rowHeight: Float,
+    count: Int,
+    visualSlot: Float,
+    expand: Float,
+    stretch: Float,
+    restVerticalInsetPx: Float,
+    dragVerticalBloomPx: Float,
+    capsuleInsetPx: Float
+): NavPillRect {
+    val slotWidth = rowWidth / count
+    val maxWidth = rowWidth + capsuleInsetPx * 2f
+    val restW = slotWidth * NAV_PILL_REST_WIDTH_FRACTION
+    val dragW = (slotWidth * (NAV_PILL_DRAG_WIDTH_FRACTION + stretch)).coerceAtMost(maxWidth)
+    val pillW = (restW + (dragW - restW) * expand).coerceIn(restW * 0.9f, maxWidth)
+
+    val restH = (rowHeight - restVerticalInsetPx * 2f).coerceAtLeast(rowHeight * 0.82f)
+    val dragH = rowHeight + dragVerticalBloomPx * 2f
+    val pillH = (restH + (dragH - restH) * expand).coerceAtLeast(restH * 0.9f)
+
+    val outerBloom = (dragVerticalBloomPx - capsuleInsetPx).coerceAtLeast(0f)
+    val edgeOverhang = (capsuleInsetPx + outerBloom) * expand.coerceIn(0f, 1.15f)
+    val cx = (visualSlot + 0.5f) * slotWidth
+    val left = (cx - pillW / 2f).coerceIn(-edgeOverhang, rowWidth - pillW + edgeOverhang)
+    val top = (rowHeight - pillH) / 2f
+    return NavPillRect(left = left, top = top, width = pillW, height = pillH)
+}
 
 /** Shared horizontal gutter from the actual container width so 360 dp phones, split-screen, and tests align identically. */
 internal fun floatingChromeInset(availableWidth: Dp): Dp = if (availableWidth >= 390.dp) 20.dp else 12.dp
@@ -130,6 +169,7 @@ internal fun RebuildNavBar(
     var lastSettledTarget by remember { mutableIntStateOf(selectedIndex) }
     var holding by remember { mutableStateOf(false) }
     var scrubbing by remember { mutableStateOf(false) }
+    var scrubCancelled by remember { mutableStateOf(false) }
     var hoveredIndex by remember { mutableIntStateOf(selectedIndex) }
     var scrubStretch by remember { mutableFloatStateOf(0f) }
 
@@ -144,13 +184,14 @@ internal fun RebuildNavBar(
         }
     }
 
-    val pillLift by animateFloatAsState(
-        targetValue = if (!animOff && (holding || scrubbing)) NAV_SCRUB_LIFT_SCALE else 1f,
+    val pillExpanded = (holding || scrubbing) && !scrubCancelled
+    val pillExpand by animateFloatAsState(
+        targetValue = if (!animOff && pillExpanded) 1f else 0f,
         animationSpec = Motion.scrubLift(),
-        label = "nav-pill-lift"
+        label = "nav-pill-expand"
     )
     val pillStretch by animateFloatAsState(
-        targetValue = if (!animOff && scrubbing) scrubStretch else 0f,
+        targetValue = if (!animOff && scrubbing && !scrubCancelled) scrubStretch else 0f,
         animationSpec = Motion.scrubFollow(),
         label = "nav-pill-stretch"
     )
@@ -184,7 +225,7 @@ internal fun RebuildNavBar(
             val labelStyle = fittedTabStyle(
                 labels = TAB_LABELS,
                 width = (constraints.maxWidth - insetPx).coerceAtLeast(1),
-                padding = 6.dp,
+                padding = 9.dp,
                 base = baseLabelStyle
             )
             Row(
@@ -290,6 +331,7 @@ internal fun RebuildNavBar(
                                         event.changes.forEach { it.consume() }
                                         val offAxis = abs(dy) > cancelSlopPx
                                         cancelledVertical = offAxis
+                                        scrubCancelled = offAxis
                                         val w = size.width.toFloat().coerceAtLeast(1f)
                                         val slotW = w / count
                                         val velX = velocityTracker.calculateVelocity().x
@@ -319,6 +361,7 @@ internal fun RebuildNavBar(
                                 holdJob?.cancel()
                                 followJob?.cancel()
                                 holding = false
+                                scrubCancelled = false
                                 scrubStretch = 0f
                                 if (didScrub) {
                                     val commitIndex = if (released && !cancelledVertical) lastHovered else startSelected
@@ -345,23 +388,27 @@ internal fun RebuildNavBar(
                         }
                     }
                     .drawBehind {
-                        val slotWidth = size.width / count
                         val visualSlot = if (layoutDirection == LayoutDirection.Rtl) {
                             (count - 1) - indicatorSlot.value
                         } else {
                             indicatorSlot.value
                         }
-                        val cx = (visualSlot + 0.5f) * slotWidth
-                        val cy = size.height / 2f
-                        val pillW = (slotWidth * (pillLift + pillStretch)).coerceAtMost(size.width)
-                        val pillH = size.height * pillLift
-                        val left = (cx - pillW / 2f).coerceIn(-NAV_CAPSULE_INSET.toPx() * 0.6f, size.width - pillW + NAV_CAPSULE_INSET.toPx() * 0.6f)
-                        val top = cy - pillH / 2f
+                        val rect = computeNavPillRect(
+                            rowWidth = size.width,
+                            rowHeight = size.height,
+                            count = count,
+                            visualSlot = visualSlot,
+                            expand = pillExpand,
+                            stretch = pillStretch,
+                            restVerticalInsetPx = NAV_PILL_REST_VERTICAL_INSET.toPx(),
+                            dragVerticalBloomPx = NAV_PILL_DRAG_VERTICAL_BLOOM.toPx(),
+                            capsuleInsetPx = NAV_CAPSULE_INSET.toPx()
+                        )
                         drawRoundRect(
                             color = pillFill,
-                            topLeft = Offset(left, top),
-                            size = Size(pillW, pillH),
-                            cornerRadius = CornerRadius(pillH / 2f)
+                            topLeft = Offset(rect.left, rect.top),
+                            size = Size(rect.width, rect.height),
+                            cornerRadius = CornerRadius(rect.height / 2f)
                         )
                     },
                 verticalAlignment = Alignment.CenterVertically

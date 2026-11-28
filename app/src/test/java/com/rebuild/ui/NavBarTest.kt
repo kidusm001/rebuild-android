@@ -493,4 +493,31 @@ class NavBarTest {
             layout.multiParagraph.intrinsics.maxIntrinsicWidth <= layout.size.width + 1f)
         assertNonOverlappingTargets("Add 30 seconds", "Skip rest", "Rest options")
     }
+
+    @Test
+    fun navHighlightPillIsCompactAtRestExpandsWhileDraggingAndShrinksOnTargetTab() {
+        val rowW = 360f
+        val rowH = 50f
+        val slotW = rowW / 4f
+        val rest0 = computeNavPillRect(
+            rowWidth = rowW, rowHeight = rowH, count = 4, visualSlot = 0f,
+            expand = 0f, stretch = 0f, restVerticalInsetPx = 3f, dragVerticalBloomPx = 6f, capsuleInsetPx = 4f
+        )
+        val dragged = computeNavPillRect(
+            rowWidth = rowW, rowHeight = rowH, count = 4, visualSlot = 1.4f,
+            expand = 1f, stretch = 0.04f, restVerticalInsetPx = 3f, dragVerticalBloomPx = 6f, capsuleInsetPx = 4f
+        )
+        val settled2 = computeNavPillRect(
+            rowWidth = rowW, rowHeight = rowH, count = 4, visualSlot = 2f,
+            expand = 0f, stretch = 0f, restVerticalInsetPx = 3f, dragVerticalBloomPx = 6f, capsuleInsetPx = 4f
+        )
+        assertTrue("Resting pill is narrower than a full slot (${rest0.width} vs $slotW)", rest0.width < slotW * 0.9f)
+        assertTrue("Resting pill is shorter than the inner row (${rest0.height} vs $rowH)", rest0.height < rowH)
+        assertTrue("Resting pill stays inside row horizontal bounds", rest0.left >= 0f && rest0.left + rest0.width <= rowW)
+        assertTrue("Dragged pill grows noticeably wider (${dragged.width} vs ${rest0.width})", dragged.width > rest0.width * 1.25f)
+        assertTrue("Dragged pill grows noticeably taller (${dragged.height} vs ${rest0.height})", dragged.height > rest0.height * 1.25f)
+        assertEquals("Settled pill on another tab returns to resting width", rest0.width, settled2.width, 0.01f)
+        assertEquals("Settled pill on another tab returns to resting height", rest0.height, settled2.height, 0.01f)
+        assertTrue("Settled pill moved to the target slot", settled2.left > rest0.left + slotW)
+    }
 }

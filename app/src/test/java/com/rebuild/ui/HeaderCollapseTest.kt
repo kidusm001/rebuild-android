@@ -349,7 +349,17 @@ class HeaderCollapseTest {
         }
         compose.waitForIdle()
         val nav = compose.onNodeWithTag("bottom-nav").fetchSemanticsNode().boundsInRoot
-        val glass = compose.onNodeWithTag("bottom-glass").fetchSemanticsNode().boundsInRoot
+        val glassNode = compose.onNodeWithTag("bottom-glass").fetchSemanticsNode()
+        val glass = glassNode.boundsInRoot
+        @Suppress("DEPRECATION")
+        assertTrue(
+            "bottom-glass must mark IsContainer so Compose's accessibility pass occludes rows behind it",
+            androidx.compose.ui.semantics.SemanticsProperties.IsContainer in glassNode.config
+        )
+        assertTrue(
+            "bottom-glass must not merge descendants or become screen-reader focusable",
+            !glassNode.config.isMergingSemanticsOfDescendants
+        )
         // Tap in the side margin beside the floating capsule (inside BottomGlass, over scrolled rows).
         compose.onRoot().performTouchInput {
             click(androidx.compose.ui.geometry.Offset(6.dp.toPx(), (nav.top + nav.bottom) / 2f))

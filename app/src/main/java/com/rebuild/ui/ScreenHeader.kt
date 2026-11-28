@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.PaddingValues
@@ -641,6 +642,10 @@ internal fun HeaderGlass(page: Color, inset: HeaderInset, large: Boolean, modifi
     val featherDp = if (large) HEADER_GLASS_FEATHER_LARGE else HEADER_GLASS_FEATHER
     androidx.compose.foundation.layout.Box(
         modifier
+            .semantics {
+                @Suppress("DEPRECATION")
+                this[SemanticsProperties.IsContainer] = true
+            }
             // As tall as the header plus the feather, while laying out as the header: the feather hangs below it.
             .layout { measurable, constraints ->
                 val feather = featherDp.roundToPx()
@@ -687,9 +692,25 @@ internal fun HeaderGlass(page: Color, inset: HeaderInset, large: Boolean, modifi
 }
 
 /**
- * The header as one layer over the page: taps on its empty space stay with it, never reaching a row scrolled beneath,
- * and as a semantics node of its own it covers those rows for TalkBack and other accessibility services too.
+ * The header as one layer over the page: taps on its empty space stay with it, never reaching a row scrolled beneath.
+ * (Its child [HeaderGlass] marks itself an accessibility container so rows scrolled beneath are occluded for TalkBack
+ * and accessibility checks without merging the header's own Back and Action controls.)
  */
 internal val CoversThePageBeneath: Modifier = Modifier
     .semantics { isTraversalGroup = true }
+    .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } }
+
+/**
+ * Leaf glass pane that blocks both pointer hits and accessibility visibility for rows scrolled beneath it.
+ * Marking `IsContainer = true` (without `mergeDescendants`) sets `isImportantForAccessibility` in Compose's
+ * uncovered-semantics pass so the pane subtracts its full bounds from `unoccupiedRegion` — hiding covered rows and
+ * aligning the scrolling body's accessible viewport edge with the glass — while keeping `isScreenReaderFocusable`
+ * false so TalkBack and ATF never treat the decorative glass pane as a focusable control.
+ */
+internal val OccludesThePageBeneath: Modifier = Modifier
+    .semantics {
+        isTraversalGroup = true
+        @Suppress("DEPRECATION")
+        this[SemanticsProperties.IsContainer] = true
+    }
     .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } }

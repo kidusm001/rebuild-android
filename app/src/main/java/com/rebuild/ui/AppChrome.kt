@@ -271,7 +271,7 @@ internal fun AppFrame(
                     originY = { glassOrigin.y },
                     large = largeText,
                     modifier = Modifier.layoutId(Part.GLASS)
-                        .then(if (chrome.navInteractive || hasBars) CoversThePageBeneath else INERT)
+                        .then(if (chrome.navInteractive || hasBars) OccludesThePageBeneath else INERT)
                         .testTag("bottom-glass")
                 )
             }

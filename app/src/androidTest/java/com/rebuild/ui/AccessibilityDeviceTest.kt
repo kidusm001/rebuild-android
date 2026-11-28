@@ -242,7 +242,7 @@ class AccessibilityDeviceTest {
         rule.setContent { RebuildApp(repo, FakePlatform(), clock = { FIXED_NOW }) }
         rule.onNodeWithText("History").performClick()
         rule.onNodeWithTag("history-workouts").performScrollToNode(hasText("Upper A"))
-        rule.onNodeWithText("Upper A").performClick()
+        rule.onNodeWithText("Upper A").clearOfChrome().performClick()
         rule.onNodeWithContentDescription("Bench press, ", substring = true).assertExists()
         rule.onNodeWithContentDescription("Options for Bench press").performClick()
         rule.onNodeWithContentDescription("Add missed set for Bench press").assertExists()
@@ -303,7 +303,7 @@ class AccessibilityDeviceTest {
         captureEvidence("week-checklist")
         rule.onNodeWithText("History").performClick()
         rule.onNodeWithTag("history-workouts").performScrollToNode(hasText("Lower A"))
-        rule.onNodeWithText("Lower A").performClick()
+        rule.onNodeWithText("Lower A").clearOfChrome().performClick()
         rule.onNodeWithTag("week-credit-toggle").performScrollTo()
         rule.onRoot().tryPerformAccessibilityChecks()
     }
@@ -462,7 +462,7 @@ class AccessibilityDeviceTest {
 
         rule.onNodeWithText("History").performClick()
         rule.onNodeWithTag("history-workouts").performScrollToNode(hasText("Upper"))
-        rule.onNodeWithText("Upper", substring = false).performClick()
+        rule.onNodeWithText("Upper", substring = false).clearOfChrome().performClick()
         val list = rule.onNode(hasScrollToIndexAction())
         list.performScrollToNode(hasTestTag("history-options-forgotten-face-pull"))
         rule.onRoot().tryPerformAccessibilityChecks()
@@ -536,10 +536,10 @@ class AccessibilityDeviceTest {
         })
         rule.setContent { RebuildApp(repo, FakePlatform(), clock = { FIXED_NOW }) }
         rule.onNodeWithText("Plan", substring = false).performClick()
-        rule.onNodeWithTag("plan-copy-note-p-mon").performScrollTo()
+        rule.onNodeWithTag("plan-copy-note-p-mon").scrollClearOfChrome()
         rule.onRoot().tryPerformAccessibilityChecks()
         captureEvidence("plan-copy")
-        rule.onNodeWithTag("plan-options-p-mon").performClick()
+        rule.onNodeWithTag("plan-options-p-mon").scrollClearOfChrome().performClick()
         rule.onNodeWithTag("plan-menu-update").tryPerformAccessibilityChecks()
         captureEvidence("plan-options")
         rule.onNodeWithTag("plan-menu-move").performClick()
@@ -582,7 +582,7 @@ class AccessibilityDeviceTest {
         }
         rule.onNodeWithText("History").performClick()
         rule.onNodeWithTag("history-workouts").performScrollToNode(hasText(EXTRA_WORKOUT_NAME))
-        rule.onNode(hasText(EXTRA_WORKOUT_NAME) and hasAnyAncestor(hasScrollToIndexAction())).performClick()
+        rule.onNode(hasText(EXTRA_WORKOUT_NAME) and hasAnyAncestor(hasScrollToIndexAction())).clearOfChrome().performClick()
         rule.onNodeWithContentDescription("Options for Treadmill").performScrollTo().performClick()
         rule.onNodeWithContentDescription("Add missed effort for Treadmill").performClick()
         rule.onNodeWithTag("distance-unit-MI").assertIsSelected()
@@ -709,6 +709,11 @@ class AccessibilityDeviceTest {
      */
     private fun SemanticsNodeInteraction.scrollClearOfChrome(): SemanticsNodeInteraction {
         performScrollTo()
+        return clearOfChrome()
+    }
+
+    /** Nudges an already-composed row (e.g. after performScrollToNode on a LazyColumn) clear of header and bottom glass. */
+    private fun SemanticsNodeInteraction.clearOfChrome(): SemanticsNodeInteraction {
         rule.waitForIdle()
         val node = fetchSemanticsNode()
         var delta = 0f

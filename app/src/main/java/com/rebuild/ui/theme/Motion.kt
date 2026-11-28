@@ -99,8 +99,8 @@ object Motion {
     fun <T> scrubFollow(): SpringSpec<T> = spring(dampingRatio = 0.82f, stiffness = 950f)
     /** Nav pill scrub release: snaps cleanly into the highlighted tab while preserving release velocity. */
     fun <T> scrubSettle(): SpringSpec<T> = spring(dampingRatio = 0.78f, stiffness = 620f)
-    /** Nav pill hold/drag lift scale transition. */
-    fun <T> scrubLift(): SpringSpec<T> = spring(dampingRatio = 0.72f, stiffness = 680f)
+    /** Nav pill hold/drag expand and settle-back size transition. */
+    fun <T> scrubLift(): SpringSpec<T> = spring(dampingRatio = 0.70f, stiffness = 1100f)
 
     // Distances.
     /** Lateral travel of the top or peer layer. */

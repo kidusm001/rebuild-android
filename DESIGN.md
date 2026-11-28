@@ -87,10 +87,11 @@ Everything visual comes from `ui/theme/Theme.kt` and the shared components in
   exercise pill lifts, and a light tick each time it passes another. Motion never
   delays a tick.
 - **Navigation.** Compact floating capsule bottom navigation bar on phones (aligned
-  to the 20 dp card gutter above the gesture area, sliding a warm-amber pill behind
-  the active icon and label, with direct-manipulation hold-and-drag scrubbing across
-  tabs, discrete haptic ticks on tab boundaries, and release-to-commit onto the
-  highlighted tab); a compact navigation rail at 600 dp and wider.
+  to the 20 dp card gutter above the gesture area, sliding a compact warm-amber pill
+  behind the active icon and label, with direct-manipulation hold-and-drag scrubbing
+  across tabs where the pill swells larger while dragged and contracts back down as it
+  settles onto the newly highlighted tab, discrete haptic ticks on tab boundaries, and
+  release-to-commit); a compact navigation rail at 600 dp and wider.
   Predictive Back is enabled. Bottom navigation rides above the keyboard, the
   workout dock paints behind the gesture area in its own color, and shared rest
   and stopwatch bars float consistently as 20 dp instrument cards aligned to the
