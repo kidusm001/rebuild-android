@@ -520,4 +520,95 @@ class NavBarTest {
         assertEquals("Settled pill on another tab returns to resting height", rest0.height, settled2.height, 0.01f)
         assertTrue("Settled pill moved to the target slot", settled2.left > rest0.left + slotW)
     }
+
+    @Test
+    fun navPillSquashAndStretchConservesVisualAreaUnderVelocity() {
+        val rowW = 360f
+        val rowH = 50f
+        val stationary = computeNavPillRect(
+            rowWidth = rowW, rowHeight = rowH, count = 4, visualSlot = 1.5f,
+            expand = 1f, stretch = 0f, restVerticalInsetPx = 3f, dragVerticalBloomPx = 7f, capsuleInsetPx = 4f
+        )
+        val fastStretch = computeVelocityStretch(velocitySlotsPerSec = 24f)
+        val streaking = computeNavPillRect(
+            rowWidth = rowW, rowHeight = rowH, count = 4, visualSlot = 1.5f,
+            expand = 1f, stretch = fastStretch, restVerticalInsetPx = 3f, dragVerticalBloomPx = 7f, capsuleInsetPx = 4f
+        )
+        assertEquals("Zero velocity produces zero stretch", 0f, computeVelocityStretch(0f), 0.0001f)
+        assertTrue("Fast drag widens the pill (${streaking.width} vs ${stationary.width})", streaking.width > stationary.width)
+        assertTrue("Fast drag subtly thins the pill height (${streaking.height} vs ${stationary.height})", streaking.height < stationary.height)
+        val areaRatio = (streaking.width * streaking.height) / (stationary.width * stationary.height)
+        assertTrue("Squash-and-stretch roughly conserves visual area (ratio=$areaRatio)", areaRatio in 0.96f..1.04f)
+    }
+
+    @Test
+    fun navPillTapFlightSwellsMidFlightAndReturnsToZeroOnArrival() {
+        assertEquals("No swell for zero-distance move", 0f, computeTapFlightExpand(1f, 1f, 1f), 0.0001f)
+        assertEquals("Zero swell at launch", 0f, computeTapFlightExpand(0f, 3f, 0f), 0.0001f)
+        assertEquals("Zero swell on arrival", 0f, computeTapFlightExpand(0f, 3f, 3f), 0.0001f)
+        val oneSlotMid = computeTapFlightExpand(0f, 1f, 0.5f)
+        val threeSlotMid = computeTapFlightExpand(0f, 3f, 1.5f)
+        assertTrue("1-slot tap swells noticeably mid-flight ($oneSlotMid)", oneSlotMid > 0.45f)
+        assertTrue("3-slot cross-bar tap swells fuller than 1-slot hop ($threeSlotMid vs $oneSlotMid)", threeSlotMid > oneSlotMid)
+        assertEquals("Overshoot past target stays cleanly at 0", 0f, computeTapFlightExpand(0f, 2f, 2.05f), 0.0001f)
+    }
+
+    @Test
+    fun navLensMagnifiesOnlyUnderExpandedPillAndSettlesToUnityAtRest() {
+        for (i in 0..3) {
+            assertEquals("Resting tab $i stays at 1.0x", 1f, computeNavLensScale(i, 1f, expand = 0f), 0.0001f)
+        }
+        val centered = computeNavLensScale(tabIndex = 1, indicatorSlot = 1f, expand = 1f)
+        val halfwayA = computeNavLensScale(tabIndex = 0, indicatorSlot = 0.5f, expand = 1f)
+        val halfwayB = computeNavLensScale(tabIndex = 1, indicatorSlot = 0.5f, expand = 1f)
+        val distant = computeNavLensScale(tabIndex = 3, indicatorSlot = 1f, expand = 1f)
+        assertEquals("Centered tab under expanded lens reaches 1.06x", 1.06f, centered, 0.001f)
+        assertEquals("Adjacent tabs equidistant from lens magnify equally", halfwayA, halfwayB, 0.001f)
+        assertTrue("Halfway magnification sits cleanly between 1.0x and 1.06x ($halfwayA)", halfwayA > 1.01f && halfwayA < 1.05f)
+        assertEquals("Distant tab remains unscaled", 1f, distant, 0.0001f)
+    }
+
+    @Test
+    fun quickTouchDownAndImmediateDragOrTapOnSelectedTabWorksWithoutDelay() {
+        val selectedEvents = mutableListOf<Tab>()
+        compose.setContent {
+            RebuildTheme {
+                Box(Modifier.width(400.dp)) {
+                    var selected by remember { mutableStateOf(Tab.HOME) }
+                    RebuildNavBar(selected = selected, onSelect = {
+                        selectedEvents += it
+                        selected = it
+                    })
+                }
+            }
+        }
+        // Brief tap on the already-selected tab blooms and settles without switching away from Today.
+        compose.onNodeWithTag("bottom-nav").performTouchInput {
+            val y = centerY
+            down(Offset(width * 0.125f, y))
+            advanceEventTime(40)
+            up()
+        }
+        compose.waitForIdle()
+        assertTrue("Brief tap on Today never switches to another tab", selectedEvents.all { it == Tab.HOME })
+        compose.onNodeWithTag("nav-tab-${Tab.HOME.route}").assertIsSelected()
+        selectedEvents.clear()
+
+        // Immediate drag (0 ms hold delay) from Today to Plan commits Plan cleanly.
+        compose.onNodeWithTag("bottom-nav").performTouchInput {
+            val y = centerY
+            down(Offset(width * 0.125f, y))
+            moveTo(Offset(width * 0.625f, y), delayMillis = 30)
+            up()
+        }
+        compose.waitForIdle()
+        assertEquals(listOf(Tab.PLAN), selectedEvents)
+        compose.onNodeWithTag("nav-tab-${Tab.PLAN.route}").assertIsSelected()
+
+        // Direct cross-bar tap back to Today runs tap-flight swell and settles cleanly.
+        compose.onNodeWithText("Today").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(Tab.PLAN, Tab.HOME), selectedEvents)
+        compose.onNodeWithTag("nav-tab-${Tab.HOME.route}").assertIsSelected()
+    }
 }

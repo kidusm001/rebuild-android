@@ -97,7 +97,7 @@ object Motion {
     fun <T> press(): SpringSpec<T> = spring(stiffness = Spring.StiffnessMediumLow)
     /** Nav pill scrub follow: responsive, lightly damped spring so the held highlight glides smoothly behind the finger. */
     fun <T> scrubFollow(): SpringSpec<T> = spring(dampingRatio = 0.82f, stiffness = 950f)
-    /** Nav pill scrub release: snaps cleanly into the highlighted tab while preserving release velocity. */
+    /** Nav pill tap travel and scrub release: snaps cleanly into the highlighted tab while preserving velocity. */
     fun <T> scrubSettle(): SpringSpec<T> = spring(dampingRatio = 0.78f, stiffness = 620f)
     /** Nav pill hold/drag expand and settle-back size transition. */
     fun <T> scrubLift(): SpringSpec<T> = spring(dampingRatio = 0.70f, stiffness = 1100f)

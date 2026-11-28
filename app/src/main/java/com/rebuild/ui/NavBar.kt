@@ -78,8 +78,10 @@ import com.rebuild.ui.theme.Motion
 import com.rebuild.ui.theme.animationsOff
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private val NAV_CAPSULE_MIN_HEIGHT = 58.dp
 private val NAV_CAPSULE_INSET = 4.dp
@@ -87,13 +89,18 @@ private val NAV_ICON_SIZE = 24.dp
 private val NAV_RAIL_WIDTH = 74.dp
 private val NAV_RAIL_ITEM_HEIGHT = 56.dp
 private val NAV_RAIL_ITEM_GAP = 4.dp
-private const val NAV_HOLD_MS = 140L
+private const val NAV_HOLD_HAPTIC_MS = 120L
 private val NAV_SCRUB_CANCEL_DISTANCE = 88.dp
 private const val NAV_PILL_REST_WIDTH_FRACTION = 0.80f
 private const val NAV_PILL_DRAG_WIDTH_FRACTION = 1.12f
 private val NAV_PILL_REST_VERTICAL_INSET = 3.dp
 private val NAV_PILL_DRAG_VERTICAL_BLOOM = 7.dp
-private const val NAV_SCRUB_MAX_STRETCH = 0.06f
+private const val NAV_PILL_TAP_FLIGHT_BASE_EXPAND = 0.56f
+private const val NAV_PILL_TAP_FLIGHT_EXTRA_PER_SLOT = 0.11f
+private const val NAV_SCRUB_MAX_STRETCH = 0.12f
+private const val NAV_STRETCH_HALF_SPEED = 12f
+private const val NAV_PILL_SQUASH_FACTOR = 0.88f
+private const val NAV_LENS_FALLOFF_SLOTS = 0.85f
 private const val NAV_RUBBER_FACTOR = 0.14f
 private const val NAV_RUBBER_LIMIT = 0.10f
 private val TAB_LABELS = Tab.entries.map { it.label }
@@ -102,8 +109,9 @@ internal data class NavPillRect(val left: Float, val top: Float, val width: Floa
 
 /**
  * Computes the floating highlight pill bounds inside the inner nav row: compact at rest (`expand = 0`), swelling
- * larger while actively held or dragged (`expand = 1`, plus optional velocity [stretch]), and shrinking back down as
- * it settles onto the newly highlighted tab.
+ * larger while touched, dragged, or flying between tabs (`expand > 0`), stretching horizontally while proportionally
+ * thinning vertically at high velocity (volume-conserving droplet squash-and-stretch), and shrinking back down as it
+ * settles onto the newly highlighted tab.
  */
 internal fun computeNavPillRect(
     rowWidth: Float,
@@ -119,12 +127,17 @@ internal fun computeNavPillRect(
     val slotWidth = rowWidth / count
     val maxWidth = rowWidth + capsuleInsetPx * 2f
     val restW = slotWidth * NAV_PILL_REST_WIDTH_FRACTION
-    val dragW = (slotWidth * (NAV_PILL_DRAG_WIDTH_FRACTION + stretch)).coerceAtMost(maxWidth)
-    val pillW = (restW + (dragW - restW) * expand).coerceIn(restW * 0.9f, maxWidth)
+    val dragW = (slotWidth * NAV_PILL_DRAG_WIDTH_FRACTION).coerceAtMost(maxWidth)
+    val baseW = (restW + (dragW - restW) * expand).coerceIn(restW * 0.9f, maxWidth)
 
     val restH = (rowHeight - restVerticalInsetPx * 2f).coerceAtLeast(rowHeight * 0.82f)
     val dragH = rowHeight + dragVerticalBloomPx * 2f
-    val pillH = (restH + (dragH - restH) * expand).coerceAtLeast(restH * 0.9f)
+    val baseH = (restH + (dragH - restH) * expand).coerceAtLeast(restH * 0.9f)
+
+    val safeStretch = stretch.coerceIn(0f, NAV_SCRUB_MAX_STRETCH)
+    val pillW = (baseW * (1f + safeStretch)).coerceAtMost(maxWidth)
+    val actualStretch = if (baseW > 0f) ((pillW / baseW) - 1f).coerceAtLeast(0f) else 0f
+    val pillH = (baseH / (1f + actualStretch * NAV_PILL_SQUASH_FACTOR)).coerceAtLeast(restH * 0.88f)
 
     val outerBloom = (dragVerticalBloomPx - capsuleInsetPx).coerceAtLeast(0f)
     val edgeOverhang = (capsuleInsetPx + outerBloom) * expand.coerceIn(0f, 1.15f)
@@ -132,6 +145,51 @@ internal fun computeNavPillRect(
     val left = (cx - pillW / 2f).coerceIn(-edgeOverhang, rowWidth - pillW + edgeOverhang)
     val top = (rowHeight - pillH) / 2f
     return NavPillRect(left = left, top = top, width = pillW, height = pillH)
+}
+
+/**
+ * Bell-shaped mid-flight swell for direct tab taps: starts at 0 on launch, peaks smoothly near the midpoint (scaling
+ * higher for wider cross-bar hops), and eases back to 0 as the pill settles onto the target tab.
+ */
+internal fun computeTapFlightExpand(
+    startSlot: Float,
+    targetSlot: Float,
+    currentSlot: Float
+): Float {
+    val span = targetSlot - startSlot
+    val dist = abs(span)
+    if (dist < 0.05f) return 0f
+    val progress = ((currentSlot - startSlot) / span).coerceIn(0f, 1f)
+    val baseScale = dist.coerceIn(0f, 1f)
+    val peak = (NAV_PILL_TAP_FLIGHT_BASE_EXPAND * baseScale +
+        (dist - 1f).coerceIn(0f, 2f) * NAV_PILL_TAP_FLIGHT_EXTRA_PER_SLOT)
+        .coerceIn(0f, 0.85f)
+    return (sin(PI * progress).toFloat() * peak).coerceAtLeast(0f)
+}
+
+/** Maps live pill velocity (in slots/sec) to a smooth, asymptotically bounded horizontal stretch fraction. */
+internal fun computeVelocityStretch(velocitySlotsPerSec: Float): Float {
+    val speed = abs(velocitySlotsPerSec)
+    if (speed <= 0.01f) return 0f
+    return (NAV_SCRUB_MAX_STRETCH * (speed / (speed + NAV_STRETCH_HALF_SPEED)))
+        .coerceIn(0f, NAV_SCRUB_MAX_STRETCH)
+}
+
+/**
+ * Subtle optical magnification (`1.0×` → `1.06×`) of a tab's icon and label as the expanded pill glides over it,
+ * settling cleanly back to `1.0×` at rest (`expand = 0`) or away from the lens.
+ */
+internal fun computeNavLensScale(
+    tabIndex: Int,
+    indicatorSlot: Float,
+    expand: Float,
+    maxMagnification: Float = Motion.LiftScale
+): Float {
+    val clampedExpand = expand.coerceIn(0f, 1.15f)
+    if (clampedExpand <= 0f) return 1f
+    val proximity = (1f - abs(indicatorSlot - tabIndex) / NAV_LENS_FALLOFF_SLOTS).coerceIn(0f, 1f)
+    val smooth = proximity * proximity * (3f - 2f * proximity)
+    return 1f + (maxMagnification - 1f) * smooth * clampedExpand
 }
 
 /** Shared horizontal gutter from the actual container width so 360 dp phones, split-screen, and tests align identically. */
@@ -171,30 +229,48 @@ internal fun RebuildNavBar(
     var scrubbing by remember { mutableStateOf(false) }
     var scrubCancelled by remember { mutableStateOf(false) }
     var hoveredIndex by remember { mutableIntStateOf(selectedIndex) }
-    var scrubStretch by remember { mutableFloatStateOf(0f) }
+    var flightActive by remember { mutableStateOf(false) }
+    var flightStartSlot by remember { mutableFloatStateOf(selectedIndex.toFloat()) }
+    var flightTargetSlot by remember { mutableFloatStateOf(selectedIndex.toFloat()) }
 
     LaunchedEffect(selectedIndex, scrubbing, animOff) {
         if (!scrubbing) {
             hoveredIndex = selectedIndex
             if (selectedIndex != lastSettledTarget) {
+                val target = selectedIndex.toFloat()
                 lastSettledTarget = selectedIndex
-                if (animOff) indicatorSlot.snapTo(selectedIndex.toFloat())
-                else indicatorSlot.animateTo(selectedIndex.toFloat(), Motion.moveWithinSpec())
+                if (animOff) {
+                    flightActive = false
+                    indicatorSlot.snapTo(target)
+                } else {
+                    flightStartSlot = indicatorSlot.value
+                    flightTargetSlot = target
+                    flightActive = true
+                    try {
+                        indicatorSlot.animateTo(target, Motion.scrubSettle())
+                    } finally {
+                        flightActive = false
+                    }
+                }
             }
         }
     }
 
     val pillExpanded = (holding || scrubbing) && !scrubCancelled
-    val pillExpand by animateFloatAsState(
+    val heldExpand by animateFloatAsState(
         targetValue = if (!animOff && pillExpanded) 1f else 0f,
         animationSpec = Motion.scrubLift(),
         label = "nav-pill-expand"
     )
-    val pillStretch by animateFloatAsState(
-        targetValue = if (!animOff && scrubbing && !scrubCancelled) scrubStretch else 0f,
-        animationSpec = Motion.scrubFollow(),
-        label = "nav-pill-stretch"
-    )
+
+    // Evaluated in draw/graphicsLayer phases so tap-flight swell, velocity stretch, and lens scale never recompose.
+    fun currentExpand(): Float {
+        if (animOff) return 0f
+        val tapExpand = if (flightActive) {
+            computeTapFlightExpand(flightStartSlot, flightTargetSlot, indicatorSlot.value)
+        } else 0f
+        return maxOf(heldExpand, tapExpand)
+    }
 
     val baseLabelStyle = MaterialTheme.typography.labelSmall.copy(
         fontSize = 11.sp,
@@ -264,16 +340,19 @@ internal fun RebuildNavBar(
                             val velocityTracker = VelocityTracker()
                             velocityTracker.addPosition(down.uptimeMillis, downPos)
 
-                            var didHold = false
+                            var didHoldHaptic = false
                             var didScrub = false
                             var cancelledVertical = false
                             var lastHovered = startSelected
                             var followJob: Job? = null
-                            val holdJob = if (grabbedSelected) {
+                            if (grabbedSelected) {
+                                // Bloom immediately on touch-down (0 ms) like iOS 26's liquid lens.
+                                holding = true
+                            }
+                            val holdHapticJob = if (grabbedSelected) {
                                 scope.launch {
-                                    kotlinx.coroutines.delay(NAV_HOLD_MS)
-                                    didHold = true
-                                    holding = true
+                                    kotlinx.coroutines.delay(NAV_HOLD_HAPTIC_MS)
+                                    didHoldHaptic = true
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
                             } else null
@@ -294,7 +373,7 @@ internal fun RebuildNavBar(
                                     if (!change.pressed) {
                                         // ACTION_CANCEL dispatches an already-consumed up; never commit on cancel.
                                         released = !change.isConsumed
-                                        if (released && (didScrub || didHold)) {
+                                        if (released && (didScrub || didHoldHaptic)) {
                                             event.changes.forEach { it.consume() }
                                         }
                                         break
@@ -306,21 +385,26 @@ internal fun RebuildNavBar(
                                     velocityTracker.addPosition(change.uptimeMillis, pos)
 
                                     if (!didScrub) {
-                                        if ((abs(dy) > slop && abs(dy) > abs(dx) && !didHold) ||
-                                            (didHold && abs(dy) > cancelSlopPx)) {
+                                        val straightUpAbort = if (grabbedSelected) {
+                                            abs(dy) > cancelSlopPx || (abs(dy) > slop * 2.5f && abs(dy) > abs(dx) * 2f)
+                                        } else {
+                                            abs(dy) > slop && abs(dy) > abs(dx)
+                                        }
+                                        if (straightUpAbort) {
                                             // Vertical scroll intent or straight-up cancel: abort hold cleanly.
                                             break
                                         }
                                         if (abs(dx) > slop) {
-                                            holdJob?.cancel()
+                                            holdHapticJob?.cancel()
                                             didScrub = true
                                             scrubbing = true
                                             val entryHovered = (logicalSlotFor(pos.x) + grabOffset)
                                                 .roundToInt().coerceIn(0, count - 1)
                                             lastHovered = entryHovered
                                             hoveredIndex = entryHovered
-                                            if (!didHold) {
-                                                holding = true
+                                            holding = true
+                                            if (!didHoldHaptic) {
+                                                didHoldHaptic = true
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             }
                                         }
@@ -332,19 +416,13 @@ internal fun RebuildNavBar(
                                         val offAxis = abs(dy) > cancelSlopPx
                                         cancelledVertical = offAxis
                                         scrubCancelled = offAxis
-                                        val w = size.width.toFloat().coerceAtLeast(1f)
-                                        val slotW = w / count
-                                        val velX = velocityTracker.calculateVelocity().x
-                                        val velSlots = abs(velX) / slotW
                                         if (offAxis) {
-                                            scrubStretch = 0f
                                             if (lastHovered != startSelected) {
                                                 lastHovered = startSelected
                                                 hoveredIndex = startSelected
                                             }
                                             moveIndicator(startSelected.toFloat())
                                         } else {
-                                            scrubStretch = (velSlots * 0.006f).coerceIn(0f, NAV_SCRUB_MAX_STRETCH)
                                             val rawSlot = logicalSlotFor(pos.x) + grabOffset
                                             val banded = rubberBand(rawSlot)
                                             val nextHovered = rawSlot.roundToInt().coerceIn(0, count - 1)
@@ -358,11 +436,10 @@ internal fun RebuildNavBar(
                                     }
                                 }
                             } finally {
-                                holdJob?.cancel()
+                                holdHapticJob?.cancel()
                                 followJob?.cancel()
                                 holding = false
                                 scrubCancelled = false
-                                scrubStretch = 0f
                                 if (didScrub) {
                                     val commitIndex = if (released && !cancelledVertical) lastHovered else startSelected
                                     val w = size.width.toFloat().coerceAtLeast(1f)
@@ -393,13 +470,19 @@ internal fun RebuildNavBar(
                         } else {
                             indicatorSlot.value
                         }
+                        val expand = currentExpand()
+                        val stretch = if (animOff || scrubCancelled) {
+                            0f
+                        } else {
+                            computeVelocityStretch(indicatorSlot.velocity)
+                        }
                         val rect = computeNavPillRect(
                             rowWidth = size.width,
                             rowHeight = size.height,
                             count = count,
                             visualSlot = visualSlot,
-                            expand = pillExpand,
-                            stretch = pillStretch,
+                            expand = expand,
+                            stretch = stretch,
                             restVerticalInsetPx = NAV_PILL_REST_VERTICAL_INSET.toPx(),
                             dragVerticalBloomPx = NAV_PILL_DRAG_VERTICAL_BLOOM.toPx(),
                             capsuleInsetPx = NAV_CAPSULE_INSET.toPx()
@@ -420,6 +503,7 @@ internal fun RebuildNavBar(
                         selected = tab == selected,
                         highlighted = highlighted,
                         suppressPress = scrubbing || holding,
+                        lensScale = { computeNavLensScale(index, indicatorSlot.value, currentExpand()) },
                         onClick = { onSelect(tab) },
                         labelStyle = labelStyle,
                         modifier = Modifier
@@ -531,7 +615,8 @@ private fun NavItem(
     labelStyle: TextStyle,
     modifier: Modifier = Modifier,
     highlighted: Boolean = selected,
-    suppressPress: Boolean = false
+    suppressPress: Boolean = false,
+    lensScale: () -> Float = { 1f }
 ) {
     val scheme = MaterialTheme.colorScheme
     val interactions = remember { MutableInteractionSource() }
@@ -558,8 +643,9 @@ private fun NavItem(
             )
             .padding(horizontal = 4.dp, vertical = 5.dp)
             .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
+                val scale = pressScale * lensScale()
+                scaleX = scale
+                scaleY = scale
             },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
