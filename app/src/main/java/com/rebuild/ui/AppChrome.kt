@@ -221,11 +221,12 @@ internal fun Modifier.layerInsets(chrome: Chrome, route: String, live: Boolean):
 
 private enum class Part { LAYERS, GLASS, NAV, RAIL, WATCH, REST, FOOT, SNACK }
 
-/** Snapshot-backed origin read only in [BottomGlass]'s `drawBehind`, ensuring IME slides at constant glass height redraw. */
+/** Snapshot-backed origin/feather read in [BottomGlass], ensuring IME slides at constant glass height redraw cleanly. */
 @Stable
 private class GlassOrigin {
     var x by mutableFloatStateOf(0f)
     var y by mutableFloatStateOf(0f)
+    var featherPx by mutableIntStateOf(0)
 }
 
 /**
@@ -251,6 +252,7 @@ internal fun AppFrame(
     val barBacking = if (paintBarsBacking) Modifier.background(barsBase) else Modifier
     val pageColor = androidx.compose.material3.MaterialTheme.colorScheme.surface
     val largeText = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f
+    val glassFeatherDp = if (largeText) BOTTOM_GLASS_FEATHER_LARGE else BOTTOM_GLASS_FEATHER
     val frameOrigin = androidx.compose.runtime.remember { GlassOrigin() }
     val glassOrigin = androidx.compose.runtime.remember { GlassOrigin() }
     val bottomNav = navBar != null && !chrome.wide
@@ -258,6 +260,16 @@ internal fun AppFrame(
     // when floating bars ARE present (e.g. WorkoutDetail <-> History with RestBar), glass stays above layers behind the bars.
     val suppressedByNavBeneath = chrome.navBeneath && !chrome.wide && !hasBars
     val glassShows = showsBottomGlass(targetRoute) && !suppressedByNavBeneath && (bottomNav || hasBars)
+    val glassAlpha: () -> Float = {
+        val barsOnly = chrome.navBeneath && !chrome.wide && hasBars
+        val base = when {
+            barsOnly -> chrome.barsReveal(targetRoute)
+            bottomNav && hasBars -> max(chrome.navAlpha(), chrome.barsReveal(targetRoute))
+            bottomNav -> chrome.navAlpha()
+            else -> chrome.barsReveal(targetRoute)
+        }
+        (base * chrome.glassTransitionAlpha()).coerceIn(0f, 1f)
+    }
     Layout(
         modifier = modifier.onPlaced { coords ->
             val pos = coords.positionInRoot()
@@ -273,12 +285,13 @@ internal fun AppFrame(
                     pageOriginX = { chrome.targetBottomInset?.pageOriginX ?: 0f },
                     pageOriginY = { chrome.targetBottomInset?.pageOriginY ?: 0f },
                     fadeFraction = chrome::bottomFadeFraction,
+                    alpha = glassAlpha,
+                    featherPx = { glassOrigin.featherPx },
                     originX = { frameOrigin.x + glassOrigin.x },
                     originY = { frameOrigin.y + glassOrigin.y },
-                    large = largeText,
+                    occludeModifier = (if (chrome.navInteractive || hasBars) OccludesThePageBeneath else INERT)
+                        .testTag("bottom-glass"),
                     modifier = Modifier.layoutId(Part.GLASS)
-                        .then(if (chrome.navInteractive || hasBars) OccludesThePageBeneath else INERT)
-                        .testTag("bottom-glass")
                 )
             }
             if (navBar != null) Box(Modifier.layoutId(Part.NAV).then(if (chrome.navInteractive) Modifier else INERT)) { navBar() }
@@ -348,11 +361,16 @@ internal fun AppFrame(
             else height - barsBottom - stackedBars + barTopGapPx
         val glassTop = minOf(navTopY, barsTopY).coerceIn(0, glassBottom)
         val glassHeight = (glassBottom - glassTop).coerceAtLeast(0)
-        val glass = if (glassHeight > 0) part(Part.GLASS)?.measure(Constraints.fixed(barsWidth, glassHeight)) else null
+        val desiredFeatherPx = glassFeatherDp.roundToPx()
+        val fullGlassTop = (glassTop - desiredFeatherPx).coerceAtLeast(0)
+        val actualFeatherPx = (glassTop - fullGlassTop).coerceAtLeast(0)
+        val fullGlassHeight = glassHeight + actualFeatherPx
+        val glass = if (glassHeight > 0) part(Part.GLASS)?.measure(Constraints.fixed(barsWidth, fullGlassHeight)) else null
         val glassX = (if (layoutDirection == LayoutDirection.Rtl) 0 else railOffset).toFloat()
-        val glassY = glassTop.toFloat()
+        val glassY = fullGlassTop.toFloat()
         if (glassOrigin.x != glassX) glassOrigin.x = glassX
         if (glassOrigin.y != glassY) glassOrigin.y = glassY
+        if (glassOrigin.featherPx != actualFeatherPx) glassOrigin.featherPx = actualFeatherPx
 
         val layers = part(Part.LAYERS)!!.measure(Constraints.fixed(width, height))
         val snack = part(Part.SNACK)?.measure(loose)
@@ -362,21 +380,14 @@ internal fun AppFrame(
             // Placement order is drawing order.
             val beneath = chrome.navBeneath
             if (!beneath) layers.place(0, 0)
-            val baseGlassAlpha = when {
-                barsOnlyUnderBeneath -> chrome.barsReveal(targetRoute)
-                bottomNav && hasBars -> max(chrome.navAlpha(), chrome.barsReveal(targetRoute))
-                bottomNav -> chrome.navAlpha()
-                else -> chrome.barsReveal(targetRoute)
-            }
-            val glassAlpha = (baseGlassAlpha * chrome.glassTransitionAlpha()).coerceIn(0f, 1f)
-            if (!beneath) glass?.placeRelativeWithLayer(railOffset, glassTop) { alpha = glassAlpha }
+            if (!beneath) glass?.placeRelative(railOffset, fullGlassTop)
             nav?.placeWithLayer(0, height - nav.height - navLift) { alpha = chrome.navAlpha() }
             // Relative placement: the rail and the bars beside it sit on the start side, where LayerPadding leaves room.
             rail?.placeRelativeWithLayer(0, 0) { alpha = chrome.navAlpha() }
             if (beneath) {
                 layers.place(0, 0)
                 // Above layers: wide mode with floating bars OR phone navBeneath with floating bars (e.g. WorkoutDetail <-> History).
-                if (chrome.wide || hasBars) glass?.placeRelativeWithLayer(railOffset, glassTop) { alpha = glassAlpha }
+                if (chrome.wide || hasBars) glass?.placeRelative(railOffset, fullGlassTop)
             }
             var y = height - barsBottom
             foot?.placeRelativeWithLayer(railOffset, y) { alpha = if (chrome.wide) 1f else 1f - chrome.navShown.value }

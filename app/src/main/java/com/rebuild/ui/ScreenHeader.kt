@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -534,12 +535,13 @@ internal fun BottomGlass(
     pageOriginX: () -> Float,
     pageOriginY: () -> Float,
     fadeFraction: () -> Float,
+    alpha: () -> Float,
+    featherPx: () -> Int,
     originX: () -> Float,
     originY: () -> Float,
-    large: Boolean,
+    occludeModifier: Modifier,
     modifier: Modifier = Modifier
 ) {
-    val featherDp = if (large) BOTTOM_GLASS_FEATHER_LARGE else BOTTOM_GLASS_FEATHER
     val density = androidx.compose.ui.platform.LocalDensity.current
     // Cache the BlurEffect and keep Offscreen / renderEffect constant on the RenderNode: dynamically toggling
     // RenderEffect or Offscreen on/off during scroll triggers SwiftShader GPU crashes on API 33/34 emulators.
@@ -557,86 +559,97 @@ internal fun BottomGlass(
             var brush: Brush? = null
         }
     }
-    androidx.compose.foundation.layout.Box(
-        modifier
-            // As tall as the bottom chrome plus the feather, while laying out strictly as the bottom chrome: the feather
-            // hangs above it (so touches and accessibility bounds on rows above the chrome are untouched).
-            .layout { measurable, constraints ->
-                val feather = featherDp.roundToPx()
-                val placeable = measurable.measure(
-                    constraints.copy(
-                        minHeight = constraints.minHeight + feather,
-                        maxHeight = if (constraints.hasBoundedHeight) constraints.maxHeight + feather else constraints.maxHeight
-                    )
-                )
-                layout(placeable.width, (placeable.height - feather).coerceAtLeast(0)) {
-                    placeable.place(0, -feather)
-                }
-            }
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                val strength = fadeFraction().coerceIn(0f, 1f)
-                val featherPx = featherDp.roundToPx().toFloat().coerceAtMost(size.height)
-                if (strength <= 0.001f) {
-                    // At rest at scroll bottom or on a short screen: clear the hanging feather above glassTop.
-                    drawRect(Color.Black, topLeft = Offset.Zero, size = size.copy(height = featherPx), blendMode = BlendMode.Clear)
-                    return@drawWithContent
-                }
-                val brush = if (maskCache.brush != null &&
-                    maskCache.height == size.height &&
-                    maskCache.feather == featherPx &&
-                    maskCache.strength == strength
-                ) {
-                    maskCache.brush!!
-                } else {
-                    val effectiveFeather = featherPx * strength
-                    val startStop = if (size.height > 0f) ((featherPx - effectiveFeather) / size.height).coerceIn(0f, 1f) else 0f
-                    val endStop = if (size.height > 0f) (featherPx / size.height).coerceIn(startStop, 1f) else 0f
-                    Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        startStop to Color.Transparent,
-                        endStop to Color.Black,
-                        1f to Color.Black
-                    ).also {
-                        maskCache.height = size.height
-                        maskCache.feather = featherPx
-                        maskCache.strength = strength
-                        maskCache.brush = it
-                    }
-                }
-                drawRect(brush, blendMode = BlendMode.DstIn)
-            }
-    ) {
+    // Full-height container including the top feather strip (placed at non-negative coordinates in AppFrame so no
+    // Offscreen/BlurEffect child overhangs a parent RenderNode at negative Y). The occlusion sibling covers strictly
+    // the chrome region below the feather so touches and accessibility above the chrome stay untouched.
+    androidx.compose.foundation.layout.Box(modifier) {
         androidx.compose.foundation.layout.Box(
             Modifier
                 .matchParentSize()
-                .then(if (glassBlurs) Modifier.graphicsLayer {
-                    renderEffect = cachedBlur
-                    clip = true
-                } else Modifier)
-                .drawBehind {
+                .graphicsLayer {
+                    this.alpha = alpha()
+                    compositingStrategy = CompositingStrategy.Offscreen
+                }
+                .drawWithContent {
+                    drawContent()
                     val strength = fadeFraction().coerceIn(0f, 1f)
+                    val fPx = featherPx().toFloat().coerceIn(0f, size.height)
                     if (strength <= 0.001f) {
-                        drawRect(page)
-                        return@drawBehind
+                        if (fPx > 0f) {
+                            // At rest at scroll bottom or on a short screen: clear the top feather above glassTop.
+                            drawRect(Color.Black, topLeft = Offset.Zero, size = size.copy(height = fPx), blendMode = BlendMode.Clear)
+                        }
+                        return@drawWithContent
                     }
-                    val featherPx = featherDp.roundToPx().toFloat()
-                    val recorded = recordedLayer()
-                    if (glassBlurs && recorded != null && !recorded.isReleased &&
-                        recorded.size.width > 0 && recorded.size.height > 0) {
-                        drawRect(page)
-                        translate(
-                            left = pageOriginX() - originX(),
-                            top = pageOriginY() - (originY() - featherPx)
-                        ) {
-                            drawLayer(recorded)
+                    val brush = if (maskCache.brush != null &&
+                        maskCache.height == size.height &&
+                        maskCache.feather == fPx &&
+                        maskCache.strength == strength
+                    ) {
+                        maskCache.brush!!
+                    } else {
+                        val effectiveFeather = fPx * strength
+                        val startStop = if (size.height > 0f) ((fPx - effectiveFeather) / size.height).coerceIn(0f, 1f) else 0f
+                        val endStop = if (size.height > 0f) (fPx / size.height).coerceIn(startStop, 1f) else 0f
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            startStop to Color.Transparent,
+                            endStop to Color.Black,
+                            1f to Color.Black
+                        ).also {
+                            maskCache.height = size.height
+                            maskCache.feather = fPx
+                            maskCache.strength = strength
+                            maskCache.brush = it
                         }
                     }
-                    val edgeAlpha = 1f - (1f - BOTTOM_GLASS_ALPHA) * strength
-                    drawRect(page.copy(alpha = edgeAlpha))
+                    drawRect(brush, blendMode = BlendMode.DstIn)
                 }
-        )
+        ) {
+            androidx.compose.foundation.layout.Box(
+                Modifier
+                    .matchParentSize()
+                    .then(if (glassBlurs) Modifier.graphicsLayer {
+                        renderEffect = cachedBlur
+                        clip = true
+                    } else Modifier)
+                    .drawBehind {
+                        val strength = fadeFraction().coerceIn(0f, 1f)
+                        if (strength <= 0.001f) {
+                            drawRect(page)
+                            return@drawBehind
+                        }
+                        val recorded = recordedLayer()
+                        if (glassBlurs && recorded != null && !recorded.isReleased &&
+                            recorded.size.width > 0 && recorded.size.height > 0) {
+                            drawRect(page)
+                            clipRect(0f, 0f, size.width, size.height) {
+                                translate(
+                                    left = pageOriginX() - originX(),
+                                    top = pageOriginY() - originY()
+                                ) {
+                                    drawLayer(recorded)
+                                }
+                            }
+                        }
+                        val edgeAlpha = 1f - (1f - BOTTOM_GLASS_ALPHA) * strength
+                        drawRect(page.copy(alpha = edgeAlpha))
+                    }
+            )
+        }
+        Layout(
+            modifier = Modifier.matchParentSize(),
+            content = {
+                androidx.compose.foundation.layout.Box(occludeModifier)
+            }
+        ) { measurables, constraints ->
+            val top = featherPx().coerceIn(0, constraints.maxHeight)
+            val h = (constraints.maxHeight - top).coerceAtLeast(0)
+            val placeable = measurables[0].measure(Constraints.fixed(constraints.maxWidth, h))
+            layout(constraints.maxWidth, constraints.maxHeight) {
+                placeable.place(0, top)
+            }
+        }
     }
 }
 
