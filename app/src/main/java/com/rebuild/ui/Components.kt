@@ -88,6 +88,7 @@ import androidx.annotation.DrawableRes
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
@@ -163,14 +164,37 @@ internal fun ScreenScaffold(
     // At large text the actions take a row of their own, unless they're a single icon.
     val actionsBelow = !iconOnlyActions && density.fontScale > 1.3f
     val inset = remember { HeaderInset() }
-    inset.page = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    val pageLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    inset.page = pageLayer
+    val bottomInset = LocalBottomInset.current
+    androidx.compose.runtime.DisposableEffect(bottomInset, pageLayer) {
+        if (bottomInset != null) bottomInset.pageLayer = pageLayer
+        onDispose {
+            if (bottomInset?.pageLayer === pageLayer) bottomInset.pageLayer = null
+        }
+    }
     val page = MaterialTheme.colorScheme.surface
     // The header is drawn over the page: the body that sits first under it reaches up beneath the glass.
     Layout(
-        modifier = modifier.fillMaxSize().then(if (collapsesOnScroll) Modifier.nestedScroll(collapse.connection) else Modifier),
+        modifier = modifier
+            .fillMaxSize()
+            .onPlaced { coords ->
+                if (bottomInset != null) {
+                    val pos = coords.positionInRoot()
+                    if (bottomInset.pageOriginX != pos.x) bottomInset.pageOriginX = pos.x
+                    if (bottomInset.pageOriginY != pos.y) bottomInset.pageOriginY = pos.y
+                }
+            }
+            .then(if (collapsesOnScroll) Modifier.nestedScroll(collapse.connection) else Modifier),
         content = {
             CompositionLocalProvider(LocalHeaderInset provides inset) {
-                Column(Modifier.fillMaxWidth().onPlaced { inset.column = it }.recordsPageFor(inset), content = content)
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .onPlaced { inset.column = it }
+                        .recordsPageFor(inset, bottomInset),
+                    content = content
+                )
             }
             // The header lines up with the centered, width-capped body on wide windows.
             if (!compactLandscape) Box(Modifier.fillMaxWidth().then(CoversThePageBeneath).testTag("screen-header"), contentAlignment = Alignment.TopCenter) {

@@ -318,6 +318,13 @@ internal class BottomInset(private val heightProvider: () -> Int = { 0 }) {
     val height: Int get() = heightProvider()
     /** 0..1 strength of the bottom glass feather for the active scrolling body (0 at bottom / short screen). */
     var fadeFraction: () -> Float by mutableStateOf({ 0f })
+    /**
+     * Active screen's recorded body [GraphicsLayer] (shared with [HeaderGlass] so there is never a nested
+     * `GraphicsLayer.record` or blur-inside-blur pass) and its top-left offset in root coordinates.
+     */
+    var pageLayer: GraphicsLayer? by mutableStateOf(null)
+    var pageOriginX: Float by mutableFloatStateOf(0f)
+    var pageOriginY: Float by mutableFloatStateOf(0f)
 }
 
 internal val LocalBottomInset = staticCompositionLocalOf<BottomInset?> { null }
@@ -476,19 +483,34 @@ internal class InsideScope(
 }
 
 /**
- * Records the page as it draws into [HeaderInset.page], so the glass can draw a blurred copy of it. The page draws
- * itself from that same recording, so this costs no second pass over its content.
+ * Records the page body as it draws into [HeaderInset.page], shared by both [HeaderGlass] (top) and [BottomGlass]
+ * (bottom) so there is never a second nested `GraphicsLayer.record` or a blur-inside-blur pass. When neither glass
+ * pane needs blur this frame, draws directly with zero offscreen allocation.
  */
-internal fun Modifier.recordsPageFor(inset: HeaderInset): Modifier = if (!glassBlurs) this else drawWithContent {
-    val layer = inset.page ?: return@drawWithContent drawContent()
-    // The body reaches up under the header, above this Column's top. A layer clips to its size on the GPU, so it is
-    // recorded from the header's top down: rows passing under the glass stay in it.
-    val up = inset.height.toFloat()
-    layer.record(size = IntSize(ceil(size.width).toInt(), ceil(size.height + up).toInt())) {
-        translate(top = up) { this@drawWithContent.drawContent() }
+internal fun Modifier.recordsPageFor(inset: HeaderInset, bottomInset: BottomInset? = null): Modifier =
+    if (!glassBlurs) this else drawWithContent {
+        val layer = inset.page ?: return@drawWithContent drawContent()
+        val needTop = inset.scrolled()
+        val needBottom = bottomInset != null && bottomInset.fadeFraction() > 0.001f
+        if (!needTop && !needBottom) {
+            drawContent()
+            return@drawWithContent
+        }
+        // The body reaches up under the top header and down under the floating bottom chrome. A layer clips to its
+        // size on the GPU, so record from the header's top down through the bottom chrome strip in one flat pass.
+        val up = inset.height.toFloat()
+        val down = (bottomInset?.height ?: 0).toFloat()
+        val w = ceil(size.width).toInt()
+        val h = ceil(size.height + up + down).toInt()
+        if (w <= 0 || h <= 0) {
+            drawContent()
+            return@drawWithContent
+        }
+        layer.record(size = IntSize(w, h)) {
+            translate(top = up) { this@drawWithContent.drawContent() }
+        }
+        translate(top = -up) { drawLayer(layer) }
     }
-    translate(top = -up) { drawLayer(layer) }
-}
 
 /**
  * Frosted bottom glass tokens: matches [HeaderGlass] identically (`0.91f` page veil and `2.dp` blur on Android 12+
@@ -501,23 +523,6 @@ internal val BOTTOM_GLASS_FEATHER = 20.dp
 internal val BOTTOM_GLASS_FEATHER_LARGE = 28.dp
 
 /**
- * Records the whole window's layers into [layer] once per frame without a second draw pass, ONLY while [enabled] is
- * true, so [BottomGlass] can draw a blurred, feathered copy of the page gliding beneath the floating bottom chrome
- * with zero overhead on Workout, Setup, Editors, or screens scrolled to their bottom.
- */
-internal fun Modifier.recordsLayersForBottomGlass(
-    layer: GraphicsLayer?,
-    enabled: () -> Boolean
-): Modifier = if (!glassBlurs || layer == null) this else drawWithContent {
-    if (!enabled()) return@drawWithContent drawContent()
-    val w = ceil(size.width).toInt()
-    val h = ceil(size.height).toInt()
-    if (w <= 0 || h <= 0) return@drawWithContent drawContent()
-    layer.record(size = IntSize(w, h)) { this@drawWithContent.drawContent() }
-    drawLayer(layer)
-}
-
-/**
  * Bottom mirror of [HeaderGlass]: sits behind the floating bottom capsule and floating rest/stopwatch bars, with a
  * compact feathered top edge ([BOTTOM_GLASS_FEATHER], scaled continuously by [fadeFraction]) hanging above its layout
  * box so scrolled cards dissolve smoothly from sharp to softly blurred glass instead of hitting a hard cutoff.
@@ -525,7 +530,9 @@ internal fun Modifier.recordsLayersForBottomGlass(
 @Composable
 internal fun BottomGlass(
     page: Color,
-    recorded: GraphicsLayer?,
+    recordedLayer: () -> GraphicsLayer?,
+    pageOriginX: () -> Float,
+    pageOriginY: () -> Float,
     fadeFraction: () -> Float,
     originX: () -> Float,
     originY: () -> Float,
@@ -617,9 +624,14 @@ internal fun BottomGlass(
                     val strength = fadeFraction().coerceIn(0f, 1f)
                     if (strength <= 0.001f) return@drawBehind
                     val featherPx = featherDp.roundToPx().toFloat()
-                    if (glassBlurs && recorded != null) {
+                    val recorded = recordedLayer()
+                    if (glassBlurs && recorded != null && !recorded.isReleased &&
+                        recorded.size.width > 0 && recorded.size.height > 0) {
                         drawRect(page)
-                        translate(left = -originX(), top = -(originY() - featherPx)) {
+                        translate(
+                            left = pageOriginX() - originX(),
+                            top = pageOriginY() - (originY() - featherPx)
+                        ) {
                             drawLayer(recorded)
                         }
                     }
@@ -640,6 +652,16 @@ internal fun BottomGlass(
 @Composable
 internal fun HeaderGlass(page: Color, inset: HeaderInset, large: Boolean, modifier: Modifier = Modifier) {
     val featherDp = if (large) HEADER_GLASS_FEATHER_LARGE else HEADER_GLASS_FEATHER
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val cachedBlur = remember(density) {
+        if (glassBlurs) {
+            val r = with(density) { HEADER_GLASS_BLUR.toPx() }
+            BlurEffect(r, r, TileMode.Clamp)
+        } else null
+    }
+    val blurActive = remember(inset) {
+        androidx.compose.runtime.derivedStateOf { inset.scrolled() }
+    }
     androidx.compose.foundation.layout.Box(
         modifier
             .semantics {
@@ -653,34 +675,37 @@ internal fun HeaderGlass(page: Color, inset: HeaderInset, large: Boolean, modifi
                     maxHeight = if (constraints.hasBoundedHeight) constraints.maxHeight + feather else constraints.maxHeight))
                 layout(placeable.width, (placeable.height - feather).coerceAtLeast(0)) { placeable.place(0, 0) }
             }
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .graphicsLayer {
+                compositingStrategy = if (blurActive.value) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+            }
             .drawWithContent {
-                drawContent()
-                val edge = size.height - featherDp.toPx()
-                if (inset.scrolled()) {
-                    // The header's box keeps the pane; over the feather it fades out.
-                    drawRect(
-                        Brush.verticalGradient(0f to Color.Black, (edge / size.height) to Color.Black, 1f to Color.Transparent),
-                        blendMode = BlendMode.DstIn
-                    )
-                } else {
-                    // Nothing beneath yet: no feather.
-                    drawRect(Color.Black, topLeft = Offset(0f, edge), size = size.copy(height = size.height - edge),
-                        blendMode = BlendMode.Clear)
+                val edge = (size.height - featherDp.toPx()).coerceAtLeast(0f)
+                if (!inset.scrolled()) {
+                    // Nothing beneath yet: solid page box with zero Offscreen/BlurEffect cost.
+                    drawRect(page, size = size.copy(height = edge))
+                    return@drawWithContent
                 }
+                drawContent()
+                // The header's box keeps the pane; over the feather it fades out.
+                drawRect(
+                    Brush.verticalGradient(0f to Color.Black, (edge / size.height) to Color.Black, 1f to Color.Transparent),
+                    blendMode = BlendMode.DstIn
+                )
             }
     ) {
         androidx.compose.foundation.layout.Box(
             Modifier
                 .matchParentSize()
                 .then(if (glassBlurs) Modifier.graphicsLayer {
-                    val r = HEADER_GLASS_BLUR.toPx()
-                    renderEffect = BlurEffect(r, r, TileMode.Clamp)
-                    clip = true
+                    val active = blurActive.value
+                    renderEffect = if (active) cachedBlur else null
+                    clip = active
                 } else Modifier)
                 .drawBehind {
+                    if (!inset.scrolled()) return@drawBehind
                     val recorded = inset.page
-                    if (glassBlurs && recorded != null && inset.scrolled()) {
+                    if (glassBlurs && recorded != null && !recorded.isReleased &&
+                        recorded.size.width > 0 && recorded.size.height > 0) {
                         drawRect(page)
                         // The recording starts at the header's top (see recordsPageFor), where this pane starts too.
                         drawLayer(recorded)

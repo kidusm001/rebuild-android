@@ -22,6 +22,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Constraints
@@ -128,6 +130,8 @@ internal class Chrome(navShownAtStart: Boolean = true) {
     /** 0..1 bottom-glass feather strength of the target and leaving layers, blended so outgoing screens never snap on Frame 1. */
     var targetBottomFade: () -> Float by mutableStateOf({ 0f })
     var leavingBottomFade: () -> Float by mutableStateOf({ 0f })
+    /** Active target layer's [BottomInset], exposing its flat recorded body [GraphicsLayer] for [BottomGlass]. */
+    var targetBottomInset: BottomInset? by mutableStateOf(null)
     fun bottomFadeFraction(): Float = max(targetBottomFade(), leavingBottomFade())
 
     /** 0..1 reveal fraction of the floating shared bars visible on [route]. */
@@ -245,9 +249,9 @@ internal fun AppFrame(
 ) {
     val hasBars = restBar != null || (watchBar != null && targetRoute != Routes.WORKOUT)
     val barBacking = if (paintBarsBacking) Modifier.background(barsBase) else Modifier
-    val layersRecording = androidx.compose.ui.graphics.rememberGraphicsLayer()
     val pageColor = androidx.compose.material3.MaterialTheme.colorScheme.surface
     val largeText = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f
+    val frameOrigin = androidx.compose.runtime.remember { GlassOrigin() }
     val glassOrigin = androidx.compose.runtime.remember { GlassOrigin() }
     val bottomNav = navBar != null && !chrome.wide
     // When phone nav sits beneath layers without floating bars, nav-only glass is hidden so layers can cover nav cleanly;
@@ -255,20 +259,22 @@ internal fun AppFrame(
     val suppressedByNavBeneath = chrome.navBeneath && !chrome.wide && !hasBars
     val glassShows = showsBottomGlass(targetRoute) && !suppressedByNavBeneath && (bottomNav || hasBars)
     Layout(
-        modifier = modifier,
+        modifier = modifier.onPlaced { coords ->
+            val pos = coords.positionInRoot()
+            if (frameOrigin.x != pos.x) frameOrigin.x = pos.x
+            if (frameOrigin.y != pos.y) frameOrigin.y = pos.y
+        },
         content = {
-            Box(
-                Modifier.layoutId(Part.LAYERS).recordsLayersForBottomGlass(layersRecording) {
-                    glassShows && chrome.bottomFadeFraction() > 0.001f && chrome.glassTransitionAlpha() > 0.001f
-                }
-            ) { layers() }
+            Box(Modifier.layoutId(Part.LAYERS)) { layers() }
             if (glassShows) {
                 BottomGlass(
                     page = pageColor,
-                    recorded = layersRecording,
+                    recordedLayer = { chrome.targetBottomInset?.pageLayer },
+                    pageOriginX = { chrome.targetBottomInset?.pageOriginX ?: 0f },
+                    pageOriginY = { chrome.targetBottomInset?.pageOriginY ?: 0f },
                     fadeFraction = chrome::bottomFadeFraction,
-                    originX = { glassOrigin.x },
-                    originY = { glassOrigin.y },
+                    originX = { frameOrigin.x + glassOrigin.x },
+                    originY = { frameOrigin.y + glassOrigin.y },
                     large = largeText,
                     modifier = Modifier.layoutId(Part.GLASS)
                         .then(if (chrome.navInteractive || hasBars) OccludesThePageBeneath else INERT)
