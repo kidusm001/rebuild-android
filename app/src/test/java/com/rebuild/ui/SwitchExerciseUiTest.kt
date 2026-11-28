@@ -120,6 +120,7 @@ class SwitchExerciseUiTest {
         compose.waitForIdle()
         compose.onNodeWithTag("switch-save-to-plan").performScrollTo().performClick()
         compose.onNodeWithTag("switch-option-lateral-db").performScrollTo().performClick()
+        compose.waitUntil(5_000) { repo.state.value.activeWorkout!!.exercises[2].exercise.id == "lateral-db" }
         compose.waitForIdle()
         val updatedToday = repo.state.value.activeWorkout!!.exercises[2]
         assertEquals("lateral-db", updatedToday.exercise.id)

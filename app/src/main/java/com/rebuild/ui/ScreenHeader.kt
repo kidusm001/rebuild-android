@@ -9,7 +9,6 @@ import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TileMode
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -261,10 +260,13 @@ internal class HeaderInset {
      * placed a body can't tell, so it lays out without the reach for that one frame (nothing differs at rest).
      */
     var column: LayoutCoordinates? = null
-    /** The page as last drawn, recorded so the glass can draw it blurred (see [recordsPageFor]). */
+    /** Top-strip recording (`width × topStripHeight`) for [HeaderGlass] to draw blurred at `(0, 0)`. */
     var page: GraphicsLayer? = null
-    /** Y coordinate (in ScreenScaffold space) where [page]'s y=0 begins: 0 when top header is included, else [height]. */
-    var recordedTop: Float = 0f
+    /** Bottom-strip recording (`width × bottomStripHeight`) for [BottomGlass] to draw blurred at `(0, 0)`. */
+    var bottomPage: GraphicsLayer? = null
+    var topStripHeight by mutableIntStateOf(0)
+    var bottomStripTop by mutableIntStateOf(0)
+    var bottomStripHeight by mutableIntStateOf(0)
     /** Whether the body under the header has scrolled from its top; state, so the glass redraws when a body takes over. */
     var scrolled: () -> Boolean by mutableStateOf({ false })
 }
@@ -479,34 +481,32 @@ internal class InsideScope(
 }
 
 /**
- * Records the page body as it draws into [HeaderInset.page], shared by both [HeaderGlass] (top) and [BottomGlass]
- * (bottom) inside the same [ScreenScaffold] so there is never a cross-subtree `GraphicsLayer` replay or nested
- * `GraphicsLayer.record`. When neither glass pane needs blur this frame, draws directly with zero offscreen allocation.
+ * Draws the page body directly to the screen and, only for whichever glass strip is actively blurring this frame,
+ * records just that narrow strip (~280–320 px tall) aligned at `(0, 0)` into [HeaderInset.page] / [HeaderInset.bottomPage].
+ * Neither [HeaderGlass] nor [BottomGlass] ever replays a full-screen layer or translates a `GraphicsLayer` to a large
+ * negative Y inside a `BlurEffect` `RenderNode`.
  */
 internal fun Modifier.recordsPageFor(inset: HeaderInset, bottomInset: BottomInset? = null): Modifier =
     if (!glassBlurs) this else drawWithContent {
-        val layer = inset.page ?: return@drawWithContent drawContent()
-        val needTop = inset.scrolled()
-        val needBottom = bottomInset != null && bottomInset.fadeFraction() > 0.001f
-        if (!needTop && !needBottom) {
-            drawContent()
-            return@drawWithContent
-        }
-        // Only extend the recorded layer upward when the top header actually needs blur, and downward when the bottom
-        // glass needs blur, keeping the recorded height minimal while preserving every pixel behind both glass panes.
-        val up = if (needTop) inset.height.toFloat() else 0f
-        val down = if (needBottom) (bottomInset?.height ?: 0).toFloat() else 0f
+        drawContent()
         val w = ceil(size.width).toInt()
-        val h = ceil(size.height + up + down).toInt()
-        if (w <= 0 || h <= 0) {
-            drawContent()
-            return@drawWithContent
+        if (w <= 0) return@drawWithContent
+        val up = inset.height.toFloat()
+        val topLayer = inset.page
+        val topH = inset.topStripHeight
+        if (topLayer != null && topH > 0 && inset.scrolled()) {
+            topLayer.record(size = IntSize(w, topH)) {
+                translate(top = up) { this@drawWithContent.drawContent() }
+            }
         }
-        inset.recordedTop = inset.height.toFloat() - up
-        layer.record(size = IntSize(w, h)) {
-            translate(top = up) { this@drawWithContent.drawContent() }
+        val bottomLayer = inset.bottomPage
+        val bottomH = inset.bottomStripHeight
+        if (bottomLayer != null && bottomH > 0 && bottomInset != null && bottomInset.fadeFraction() > 0.001f) {
+            val dy = up - inset.bottomStripTop.toFloat()
+            bottomLayer.record(size = IntSize(w, bottomH)) {
+                translate(top = dy) { this@drawWithContent.drawContent() }
+            }
         }
-        translate(top = -up) { drawLayer(layer) }
     }
 
 /**
@@ -521,8 +521,8 @@ internal val BOTTOM_GLASS_FEATHER_LARGE = 28.dp
 
 /**
  * Bottom mirror of [HeaderGlass]: lives inside [ScreenScaffold] as a direct sibling of the recorded body column and
- * [HeaderGlass] (same RenderNode subtree), sitting behind the floating bottom capsule and floating rest/stopwatch bars
- * with real `2.dp` `BlurEffect` on Android 12+ and a compact feathered top edge ([BOTTOM_GLASS_FEATHER]).
+ * [HeaderGlass] (same RenderNode subtree), drawing its narrow bottom-strip recording at `(0, 0)` with real `2.dp`
+ * `BlurEffect` on Android 12+ and a compact feathered top edge ([BOTTOM_GLASS_FEATHER]).
  */
 @Composable
 internal fun BottomGlass(
@@ -531,7 +531,6 @@ internal fun BottomGlass(
     fadeFraction: () -> Float,
     alpha: () -> Float,
     featherPx: () -> Int,
-    glassTopInScaffold: () -> Float,
     occludeModifier: Modifier,
     modifier: Modifier = Modifier
 ) {
@@ -609,15 +608,11 @@ internal fun BottomGlass(
                             drawRect(page)
                             return@drawBehind
                         }
-                        val recorded = inset.page
+                        val recorded = inset.bottomPage
                         if (glassBlurs && recorded != null && !recorded.isReleased &&
                             recorded.size.width > 0 && recorded.size.height > 0) {
                             drawRect(page)
-                            clipRect(0f, 0f, size.width, size.height) {
-                                translate(top = inset.recordedTop - glassTopInScaffold()) {
-                                    drawLayer(recorded)
-                                }
-                            }
+                            drawLayer(recorded)
                         }
                         val edgeAlpha = 1f - (1f - BOTTOM_GLASS_ALPHA) * strength
                         drawRect(page.copy(alpha = edgeAlpha))

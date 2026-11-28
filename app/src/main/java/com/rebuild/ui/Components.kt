@@ -164,9 +164,11 @@ internal fun ScreenScaffold(
     val actionsBelow = !iconOnlyActions && density.fontScale > 1.3f
     val inset = remember { HeaderInset() }
     inset.page = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    inset.bottomPage = androidx.compose.ui.graphics.rememberGraphicsLayer()
     val bottomInset = LocalBottomInset.current
     val appGlass = LocalAppBottomGlass.current
     val largeText = density.fontScale > 1.3f
+    val headerFeatherDp = if (largeText) HEADER_GLASS_FEATHER_LARGE else HEADER_GLASS_FEATHER
     val bottomFeatherDp = if (largeText) BOTTOM_GLASS_FEATHER_LARGE else BOTTOM_GLASS_FEATHER
     val bottomGlassGeom = remember {
         object {
@@ -243,7 +245,6 @@ internal fun ScreenScaffold(
                     fadeFraction = { bottomInset.fadeFraction() },
                     alpha = appGlass.alpha,
                     featherPx = { bottomGlassGeom.featherPx },
-                    glassTopInScaffold = { bottomGlassGeom.fullTop.toFloat() },
                     occludeModifier = (if (appGlass.interactive) OccludesThePageBeneath else INERT)
                         .testTag("bottom-glass"),
                     modifier = Modifier.layoutId("scaffold-bottom-glass")
@@ -259,6 +260,8 @@ internal fun ScreenScaffold(
         val header = headerMeasurable?.measure(constraints.copy(minWidth = width, minHeight = 0))
         val top = header?.height ?: 0
         if (inset.height != top) inset.height = top
+        val topStripH = if (top > 0) top + headerFeatherDp.roundToPx() else 0
+        if (inset.topStripHeight != topStripH) inset.topStripHeight = topStripH
         val body = bodyMeasurable.measure(androidx.compose.ui.unit.Constraints.fixed(width, (height - top).coerceAtLeast(0)))
         val bottomGlass = if (bottomGlassMeasurable != null && appGlass != null) {
             val glassTopInScaffold = (appGlass.top - appGlass.topInset).coerceAtLeast(0)
@@ -270,8 +273,14 @@ internal fun ScreenScaffold(
             val fullGlassHeight = glassHeight + actualFeatherPx
             if (bottomGlassGeom.fullTop != fullGlassTop) bottomGlassGeom.fullTop = fullGlassTop
             if (bottomGlassGeom.featherPx != actualFeatherPx) bottomGlassGeom.featherPx = actualFeatherPx
+            if (inset.bottomStripTop != fullGlassTop) inset.bottomStripTop = fullGlassTop
+            val stripH = if (glassHeight > 0) fullGlassHeight else 0
+            if (inset.bottomStripHeight != stripH) inset.bottomStripHeight = stripH
             if (glassHeight > 0) bottomGlassMeasurable.measure(androidx.compose.ui.unit.Constraints.fixed(width, fullGlassHeight)) else null
-        } else null
+        } else {
+            if (inset.bottomStripHeight != 0) inset.bottomStripHeight = 0
+            null
+        }
         layout(width, height) {
             // Placement order is drawing order: top and bottom frosted glass over the body.
             body.place(0, top)
