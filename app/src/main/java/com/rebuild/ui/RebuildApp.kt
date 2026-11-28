@@ -1053,14 +1053,10 @@ private fun LayerBox(
     }
     androidx.compose.runtime.DisposableEffect(chrome, bottomInset, isTarget, leaving) {
         val reader: () -> Float = { bottomInset.fadeFraction() }
-        if (isTarget) {
-            chrome.targetBottomFade = reader
-            chrome.targetBottomInset = bottomInset
-        }
+        if (isTarget) chrome.targetBottomFade = reader
         if (leaving) chrome.leavingBottomFade = reader
         onDispose {
             if (chrome.targetBottomFade === reader) chrome.targetBottomFade = { 0f }
-            if (chrome.targetBottomInset === bottomInset) chrome.targetBottomInset = null
             if (chrome.leavingBottomFade === reader) chrome.leavingBottomFade = { 0f }
         }
     }

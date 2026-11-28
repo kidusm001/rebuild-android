@@ -12,7 +12,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -22,8 +21,6 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layoutId
-import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Constraints
@@ -130,8 +127,6 @@ internal class Chrome(navShownAtStart: Boolean = true) {
     /** 0..1 bottom-glass feather strength of the target and leaving layers, blended so outgoing screens never snap on Frame 1. */
     var targetBottomFade: () -> Float by mutableStateOf({ 0f })
     var leavingBottomFade: () -> Float by mutableStateOf({ 0f })
-    /** Active target layer's [BottomInset], exposing its flat recorded body [GraphicsLayer] for [BottomGlass]. */
-    var targetBottomInset: BottomInset? by mutableStateOf(null)
     fun bottomFadeFraction(): Float = max(targetBottomFade(), leavingBottomFade())
 
     /** 0..1 reveal fraction of the floating shared bars visible on [route]. */
@@ -221,12 +216,10 @@ internal fun Modifier.layerInsets(chrome: Chrome, route: String, live: Boolean):
 
 private enum class Part { LAYERS, GLASS, NAV, RAIL, WATCH, REST, FOOT, SNACK }
 
-/** Snapshot-backed origin/feather read in [BottomGlass], ensuring IME slides at constant glass height redraw cleanly. */
+/** Snapshot-backed feather height read in [BottomGlass] during draw and occlusion layout. */
 @Stable
-private class GlassOrigin {
-    var x by mutableFloatStateOf(0f)
-    var y by mutableFloatStateOf(0f)
-    var featherPx by mutableIntStateOf(0)
+private class GlassFeather {
+    var px by mutableIntStateOf(0)
 }
 
 /**
@@ -253,8 +246,7 @@ internal fun AppFrame(
     val pageColor = androidx.compose.material3.MaterialTheme.colorScheme.surface
     val largeText = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f
     val glassFeatherDp = if (largeText) BOTTOM_GLASS_FEATHER_LARGE else BOTTOM_GLASS_FEATHER
-    val frameOrigin = androidx.compose.runtime.remember { GlassOrigin() }
-    val glassOrigin = androidx.compose.runtime.remember { GlassOrigin() }
+    val glassFeather = androidx.compose.runtime.remember { GlassFeather() }
     val bottomNav = navBar != null && !chrome.wide
     // When phone nav sits beneath layers without floating bars, nav-only glass is hidden so layers can cover nav cleanly;
     // when floating bars ARE present (e.g. WorkoutDetail <-> History with RestBar), glass stays above layers behind the bars.
@@ -271,24 +263,15 @@ internal fun AppFrame(
         (base * chrome.glassTransitionAlpha()).coerceIn(0f, 1f)
     }
     Layout(
-        modifier = modifier.onPlaced { coords ->
-            val pos = coords.positionInRoot()
-            if (frameOrigin.x != pos.x) frameOrigin.x = pos.x
-            if (frameOrigin.y != pos.y) frameOrigin.y = pos.y
-        },
+        modifier = modifier,
         content = {
             Box(Modifier.layoutId(Part.LAYERS)) { layers() }
             if (glassShows) {
                 BottomGlass(
                     page = pageColor,
-                    recordedLayer = { chrome.targetBottomInset?.pageLayer },
-                    pageOriginX = { chrome.targetBottomInset?.pageOriginX ?: 0f },
-                    pageOriginY = { chrome.targetBottomInset?.pageOriginY ?: 0f },
                     fadeFraction = chrome::bottomFadeFraction,
                     alpha = glassAlpha,
-                    featherPx = { glassOrigin.featherPx },
-                    originX = { frameOrigin.x + glassOrigin.x },
-                    originY = { frameOrigin.y + glassOrigin.y },
+                    featherPx = { glassFeather.px },
                     occludeModifier = (if (chrome.navInteractive || hasBars) OccludesThePageBeneath else INERT)
                         .testTag("bottom-glass"),
                     modifier = Modifier.layoutId(Part.GLASS)
@@ -366,11 +349,7 @@ internal fun AppFrame(
         val actualFeatherPx = (glassTop - fullGlassTop).coerceAtLeast(0)
         val fullGlassHeight = glassHeight + actualFeatherPx
         val glass = if (glassHeight > 0) part(Part.GLASS)?.measure(Constraints.fixed(barsWidth, fullGlassHeight)) else null
-        val glassX = (if (layoutDirection == LayoutDirection.Rtl) 0 else railOffset).toFloat()
-        val glassY = fullGlassTop.toFloat()
-        if (glassOrigin.x != glassX) glassOrigin.x = glassX
-        if (glassOrigin.y != glassY) glassOrigin.y = glassY
-        if (glassOrigin.featherPx != actualFeatherPx) glassOrigin.featherPx = actualFeatherPx
+        if (glassFeather.px != actualFeatherPx) glassFeather.px = actualFeatherPx
 
         val layers = part(Part.LAYERS)!!.measure(Constraints.fixed(width, height))
         val snack = part(Part.SNACK)?.measure(loose)

@@ -9,7 +9,6 @@ import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TileMode
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -319,13 +318,6 @@ internal class BottomInset(private val heightProvider: () -> Int = { 0 }) {
     val height: Int get() = heightProvider()
     /** 0..1 strength of the bottom glass feather for the active scrolling body (0 at bottom / short screen). */
     var fadeFraction: () -> Float by mutableStateOf({ 0f })
-    /**
-     * Active screen's recorded body [GraphicsLayer] (shared with [HeaderGlass] so there is never a nested
-     * `GraphicsLayer.record` or blur-inside-blur pass) and its top-left offset in root coordinates.
-     */
-    var pageLayer: GraphicsLayer? by mutableStateOf(null)
-    var pageOriginX: Float by mutableFloatStateOf(0f)
-    var pageOriginY: Float by mutableFloatStateOf(0f)
 }
 
 internal val LocalBottomInset = staticCompositionLocalOf<BottomInset?> { null }
@@ -484,159 +476,111 @@ internal class InsideScope(
 }
 
 /**
- * Records the page body as it draws into [HeaderInset.page], shared by both [HeaderGlass] (top) and [BottomGlass]
- * (bottom) so there is never a second nested `GraphicsLayer.record` or a blur-inside-blur pass. When neither glass
- * pane needs blur this frame, draws directly with zero offscreen allocation.
+ * Records the page as it draws into [HeaderInset.page], so [HeaderGlass] can draw a blurred copy of it. The page draws
+ * itself from that same recording, so this costs no second pass over its content.
  */
-internal fun Modifier.recordsPageFor(inset: HeaderInset, bottomInset: BottomInset? = null): Modifier =
-    if (!glassBlurs) this else drawWithContent {
-        val layer = inset.page ?: return@drawWithContent drawContent()
-        val needTop = inset.scrolled()
-        val needBottom = bottomInset != null && bottomInset.fadeFraction() > 0.001f
-        if (!needTop && !needBottom) {
-            drawContent()
-            return@drawWithContent
-        }
-        // The body reaches up under the top header and down under the floating bottom chrome. A layer clips to its
-        // size on the GPU, so record from the header's top down through the bottom chrome strip in one flat pass.
-        val up = inset.height.toFloat()
-        val down = (bottomInset?.height ?: 0).toFloat()
-        val w = ceil(size.width).toInt()
-        val h = ceil(size.height + up + down).toInt()
-        if (w <= 0 || h <= 0) {
-            drawContent()
-            return@drawWithContent
-        }
-        layer.record(size = IntSize(w, h)) {
-            translate(top = up) { this@drawWithContent.drawContent() }
-        }
-        translate(top = -up) { drawLayer(layer) }
+internal fun Modifier.recordsPageFor(inset: HeaderInset): Modifier = if (!glassBlurs) this else drawWithContent {
+    val layer = inset.page ?: return@drawWithContent drawContent()
+    // The body reaches up under the header, above this column's own top. A layer clips to its size on the GPU, so it
+    // is recorded from the header's top: rows passing under the glass stay in it, for the page and for the blur.
+    val up = inset.height.toFloat()
+    val w = ceil(size.width).toInt()
+    val h = ceil(size.height + up).toInt()
+    if (w <= 0 || h <= 0) {
+        drawContent()
+        return@drawWithContent
     }
+    layer.record(size = IntSize(w, h)) {
+        translate(top = up) { this@drawWithContent.drawContent() }
+    }
+    translate(top = -up) { drawLayer(layer) }
+}
 
 /**
- * Frosted bottom glass tokens: matches [HeaderGlass] identically (`0.91f` page veil and `2.dp` blur on Android 12+
- * uniformly across the entire bottom chrome strip — including around and beneath the floating capsule — with a silky
- * feathered top edge so scrolling content dissolves into the exact same glass as the top bar).
+ * Bottom glass tokens: matches [HeaderGlass]'s `0.91f` page veil uniformly across the entire bottom chrome strip —
+ * including around and beneath the floating capsule — with a silky feathered top edge so scrolling content dissolves
+ * smoothly without allocating a second offscreen blur pass or cross-subtree `GraphicsLayer` replay.
  */
 internal const val BOTTOM_GLASS_ALPHA = HEADER_GLASS_ALPHA
-internal val BOTTOM_GLASS_BLUR = HEADER_GLASS_BLUR
 internal val BOTTOM_GLASS_FEATHER = 20.dp
 internal val BOTTOM_GLASS_FEATHER_LARGE = 28.dp
 
 /**
  * Bottom mirror of [HeaderGlass]: sits behind the floating bottom capsule and floating rest/stopwatch bars, with a
- * compact feathered top edge ([BOTTOM_GLASS_FEATHER], scaled continuously by [fadeFraction]) hanging above its layout
- * box so scrolled cards dissolve smoothly from sharp to softly blurred glass instead of hitting a hard cutoff.
+ * compact feathered top edge ([BOTTOM_GLASS_FEATHER], scaled continuously by [fadeFraction]) above the chrome region
+ * so scrolled cards dissolve smoothly into the translucent veil with zero offscreen/blur FBO overhead.
  */
 @Composable
 internal fun BottomGlass(
     page: Color,
-    recordedLayer: () -> GraphicsLayer?,
-    pageOriginX: () -> Float,
-    pageOriginY: () -> Float,
     fadeFraction: () -> Float,
     alpha: () -> Float,
     featherPx: () -> Int,
-    originX: () -> Float,
-    originY: () -> Float,
     occludeModifier: Modifier,
     modifier: Modifier = Modifier
 ) {
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    // Cache the BlurEffect and keep Offscreen / renderEffect constant on the RenderNode: dynamically toggling
-    // RenderEffect or Offscreen on/off during scroll triggers SwiftShader GPU crashes on API 33/34 emulators.
-    val cachedBlur = remember(density) {
-        if (glassBlurs) {
-            val r = with(density) { BOTTOM_GLASS_BLUR.toPx() }
-            BlurEffect(r, r, TileMode.Clamp)
-        } else null
-    }
-    val maskCache = remember {
+    val brushCache = remember {
         object {
             var height = -1f
             var feather = -1f
             var strength = -1f
+            var veilAlpha = -1f
+            var page = Color.Unspecified
             var brush: Brush? = null
         }
     }
-    // Full-height container including the top feather strip (placed at non-negative coordinates in AppFrame so no
-    // Offscreen/BlurEffect child overhangs a parent RenderNode at negative Y). The occlusion sibling covers strictly
-    // the chrome region below the feather so touches and accessibility above the chrome stay untouched.
-    androidx.compose.foundation.layout.Box(modifier) {
-        androidx.compose.foundation.layout.Box(
-            Modifier
-                .matchParentSize()
-                .graphicsLayer {
-                    this.alpha = alpha()
-                    compositingStrategy = CompositingStrategy.Offscreen
+    // Full-height container including the top feather strip (placed at non-negative coordinates in AppFrame). The
+    // occlusion sibling covers strictly the chrome region below the feather so touches and accessibility above the
+    // chrome stay untouched.
+    androidx.compose.foundation.layout.Box(
+        modifier.drawBehind {
+            val a = alpha().coerceIn(0f, 1f)
+            if (a <= 0.001f || size.height <= 0f) return@drawBehind
+            val strength = fadeFraction().coerceIn(0f, 1f)
+            val fPx = featherPx().toFloat().coerceIn(0f, size.height)
+            if (strength <= 0.001f) {
+                val chromeH = (size.height - fPx).coerceAtLeast(0f)
+                if (chromeH > 0f) {
+                    drawRect(
+                        color = page.copy(alpha = a),
+                        topLeft = Offset(0f, fPx),
+                        size = size.copy(height = chromeH)
+                    )
                 }
-                .drawWithContent {
-                    drawContent()
-                    val strength = fadeFraction().coerceIn(0f, 1f)
-                    val fPx = featherPx().toFloat().coerceIn(0f, size.height)
-                    if (strength <= 0.001f) {
-                        if (fPx > 0f) {
-                            // At rest at scroll bottom or on a short screen: clear the top feather above glassTop.
-                            drawRect(Color.Black, topLeft = Offset.Zero, size = size.copy(height = fPx), blendMode = BlendMode.Clear)
-                        }
-                        return@drawWithContent
-                    }
-                    val brush = if (maskCache.brush != null &&
-                        maskCache.height == size.height &&
-                        maskCache.feather == fPx &&
-                        maskCache.strength == strength
-                    ) {
-                        maskCache.brush!!
-                    } else {
-                        val effectiveFeather = fPx * strength
-                        val startStop = if (size.height > 0f) ((fPx - effectiveFeather) / size.height).coerceIn(0f, 1f) else 0f
-                        val endStop = if (size.height > 0f) (fPx / size.height).coerceIn(startStop, 1f) else 0f
-                        Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            startStop to Color.Transparent,
-                            endStop to Color.Black,
-                            1f to Color.Black
-                        ).also {
-                            maskCache.height = size.height
-                            maskCache.feather = fPx
-                            maskCache.strength = strength
-                            maskCache.brush = it
-                        }
-                    }
-                    drawRect(brush, blendMode = BlendMode.DstIn)
+                return@drawBehind
+            }
+            val veilAlpha = ((1f - (1f - BOTTOM_GLASS_ALPHA) * strength) * a).coerceIn(0f, 1f)
+            val brush = if (brushCache.brush != null &&
+                brushCache.height == size.height &&
+                brushCache.feather == fPx &&
+                brushCache.strength == strength &&
+                brushCache.veilAlpha == veilAlpha &&
+                brushCache.page == page
+            ) {
+                brushCache.brush!!
+            } else {
+                val effectiveFeather = fPx * strength
+                val startStop = ((fPx - effectiveFeather) / size.height).coerceIn(0f, 1f)
+                val endStop = (fPx / size.height).coerceIn(startStop, 1f)
+                val clear = page.copy(alpha = 0f)
+                val veil = page.copy(alpha = veilAlpha)
+                Brush.verticalGradient(
+                    0f to clear,
+                    startStop to clear,
+                    endStop to veil,
+                    1f to veil
+                ).also {
+                    brushCache.height = size.height
+                    brushCache.feather = fPx
+                    brushCache.strength = strength
+                    brushCache.veilAlpha = veilAlpha
+                    brushCache.page = page
+                    brushCache.brush = it
                 }
-        ) {
-            androidx.compose.foundation.layout.Box(
-                Modifier
-                    .matchParentSize()
-                    .then(if (glassBlurs) Modifier.graphicsLayer {
-                        renderEffect = cachedBlur
-                        clip = true
-                    } else Modifier)
-                    .drawBehind {
-                        val strength = fadeFraction().coerceIn(0f, 1f)
-                        if (strength <= 0.001f) {
-                            drawRect(page)
-                            return@drawBehind
-                        }
-                        val recorded = recordedLayer()
-                        if (glassBlurs && recorded != null && !recorded.isReleased &&
-                            recorded.size.width > 0 && recorded.size.height > 0) {
-                            drawRect(page)
-                            clipRect(0f, 0f, size.width, size.height) {
-                                translate(
-                                    left = pageOriginX() - originX(),
-                                    top = pageOriginY() - originY()
-                                ) {
-                                    drawLayer(recorded)
-                                }
-                            }
-                        }
-                        val edgeAlpha = 1f - (1f - BOTTOM_GLASS_ALPHA) * strength
-                        drawRect(page.copy(alpha = edgeAlpha))
-                    }
-            )
+            }
+            drawRect(brush)
         }
+    ) {
         Layout(
             modifier = Modifier.matchParentSize(),
             content = {
