@@ -251,20 +251,26 @@ internal fun Modifier.readableWidth(): Modifier =
 internal fun ColumnScope.ScrollBody(content: @Composable ColumnScope.() -> Unit) {
     val scroll = rememberScrollState()
     val under = rememberUnderHeader()
+    val underBottom = rememberUnderBottom()
+    val bottomReached = LocalBottomReached.current
+    val bottomActive = LocalBottomPageActive.current
     under.scrolled = remember(scroll) { { scroll.canScrollBackward } }
-    ProvideUnderHeaderBringIntoView(under) { inside -> Column(
+    BindBottomFade(underBottom, bottomActive, rememberScrollBottomFade(scroll))
+    ProvideUnderHeaderBringIntoView(under, underBottom) { inside -> Column(
         Modifier
             .weight(1f)
             .fillMaxWidth()
             .yieldsToFixedControls()
             .reachUnderHeader(under)
-            .fadingEdges(scroll, if (LocalDensity.current.fontScale > 1.3f) 48.dp else 32.dp, under = under)
+            .then(if (bottomReached) Modifier else Modifier.reachUnderBottom(underBottom))
+            .fadingEdges(scroll, if (LocalDensity.current.fontScale > 1.3f) 48.dp else 32.dp, under = under, underBottom = underBottom)
             .verticalScroll(scroll),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Column(
             Modifier
                 .padUnderHeader(under)
+                .padUnderBottom(underBottom)
                 .widthIn(max = MAX_CONTENT_WIDTH)
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 12.dp),
@@ -353,7 +359,11 @@ internal fun AdaptiveDialog(
         onDismissRequest = onDismissRequest,
         title = title,
         text = {
-            CompositionLocalProvider(LocalDialogSlot provides DialogSlot.BODY) { KeyboardFirstBack(onDismissRequest) {
+            CompositionLocalProvider(
+                LocalDialogSlot provides DialogSlot.BODY,
+                LocalBottomInset provides null,
+                LocalBottomReached provides false
+            ) { KeyboardFirstBack(onDismissRequest) {
                 // A long body (large text, a short window) fades where it continues, so nothing looks missing.
                 val scroll = rememberScrollState()
                 Column(Modifier.fadingEdges(scroll, if (LocalDensity.current.fontScale > 1.3f) 48.dp else 32.dp,
@@ -689,7 +699,13 @@ internal fun RadioRow(
 
 /** Visible rest-alert limitations with remedies; purely informational, never gates logging. */
 @Composable
-internal fun PlatformLimitations(status: PlatformStatus, platform: PlatformActions, showAllClear: Boolean = false) {
+internal fun PlatformLimitations(
+    status: PlatformStatus,
+    platform: PlatformActions,
+    showAllClear: Boolean = false,
+    cardColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
+    buttonColor: Color? = null
+) {
     val issues = buildList<Triple<String, String, () -> Unit>> {
         if (!status.notificationsAllowed) add(
             Triple("Notifications are off, so rest alerts can't appear.", "Allow notifications") { platform.requestNotifications() }
@@ -710,11 +726,22 @@ internal fun PlatformLimitations(status: PlatformStatus, platform: PlatformActio
         issues.forEachIndexed { i, (text, label, action) ->
             Column(
                 Modifier.fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest, groupShape(i, issues.lastIndex)).padding(16.dp),
+                    .background(cardColor, groupShape(i, issues.lastIndex)).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(text, style = MaterialTheme.typography.bodyMedium)
-                SecondaryButton(onClick = action, modifier = Modifier.semantics { contentDescription = label }) { Text(label) }
+                if (buttonColor != null) {
+                    FilledTonalButton(
+                        onClick = action,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = buttonColor,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = label }
+                    ) { Text(label) }
+                } else {
+                    SecondaryButton(onClick = action, modifier = Modifier.semantics { contentDescription = label }) { Text(label) }
+                }
             }
         }
         Text(
@@ -966,16 +993,19 @@ internal fun Modifier.fadingEdges(
     /** What the content sits on; a dialog passes its own container colour. */
     background: Color? = null,
     /** A body reaching under the header's glass has no top fade while it does. */
-    under: UnderHeader? = null
+    under: UnderHeader? = null,
+    /** A body reaching under the bottom chrome's glass has no bottom fade while it does. */
+    underBottom: UnderBottom? = null
 ): Modifier = composed {
     // Painted over the content in the page colour, with no offscreen layer, so accessibility still sees every row.
     val page = background ?: MaterialTheme.colorScheme.surface
     drawWithContent {
         drawContent()
-        // Under the header the glass's feathered edge is the top edge; the fade would only sit hidden behind it.
+        // Under the header or bottom chrome the glass's feathered edge is the edge; the fade would only sit hidden behind it.
         val top = if (scroll.canScrollBackward && (under == null || under.px == 0))
             edge.toPx().coerceAtMost(size.height / 4) else 0f
-        val bottom = if (scroll.canScrollForward) edge.toPx().coerceAtMost(size.height / 4) else 0f
+        val bottom = if (scroll.canScrollForward && (underBottom == null || underBottom.px == 0))
+            edge.toPx().coerceAtMost(size.height / 4) else 0f
         if (top > 0f) drawRect(androidx.compose.ui.graphics.Brush.verticalGradient(
             listOf(page, page.copy(alpha = 0f)), startY = 0f, endY = top), size = size.copy(height = top))
         if (bottom > 0f) drawRect(androidx.compose.ui.graphics.Brush.verticalGradient(
@@ -1116,6 +1146,93 @@ internal fun accentText(): Color = accentTextFor(MaterialTheme.colorScheme)
 internal fun accentTextFor(scheme: ColorScheme): Color =
     if (scheme.surface.luminance() < 0.5f) SignalAmber else scheme.secondary
 
+/** Surface tone of a neutral floating instrument card (skipped rest, stopwatch): crisp paper in light, elevated charcoal in dark. */
+@Composable
+internal fun floatingCardFill(): Color = floatingCardFillFor(MaterialTheme.colorScheme)
+
+internal fun floatingCardFillFor(scheme: ColorScheme): Color =
+    if (scheme.surface.luminance() < 0.5f) scheme.surfaceContainerHighest else scheme.surfaceContainerLowest
+
+/** Calm tonal pill fill inside a neutral floating instrument card (Undo, Open). */
+@Composable
+internal fun floatingCardPillFill(): Color = floatingCardPillFillFor(MaterialTheme.colorScheme)
+
+internal fun floatingCardPillFillFor(scheme: ColorScheme): Color =
+    if (scheme.surface.luminance() < 0.5f) scheme.onSurface.copy(alpha = 0.12f) else scheme.surfaceContainerHigh
+
+/** Physical hover lift when a neutral floating card sits above scrolled page glass rather than inside the workout dock. */
+internal fun floatingCardElevation(floatingOverPage: Boolean): Dp = if (floatingOverPage) 4.dp else 0.dp
+
+/** Active rest instrument card fill: warm sunlit amber-wash in light, warm ember-bronze in dark (no drop shadow needed). */
+@Composable
+internal fun restCardFill(): Color = restCardFillFor(MaterialTheme.colorScheme)
+
+internal fun restCardFillFor(scheme: ColorScheme): Color = scheme.secondaryContainer
+
+/** Primary numeral & headline ink on the active rest card. */
+@Composable
+internal fun restCardInk(): Color = restCardInkFor(MaterialTheme.colorScheme)
+
+internal fun restCardInkFor(scheme: ColorScheme): Color =
+    if (scheme.surface.luminance() < 0.5f) scheme.onSurface else scheme.onSecondaryContainer
+
+/** Harmonized muted ink for alert limitations and utility icons on the active rest card. */
+@Composable
+internal fun restCardMutedInk(): Color = restCardMutedInkFor(MaterialTheme.colorScheme)
+
+internal fun restCardMutedInkFor(scheme: ColorScheme): Color =
+    scheme.onSecondaryContainer.copy(alpha = 0.78f)
+
+/** Tactile tonal keycap fill & ink carved from the active rest card for the `+30 s` pill button. */
+@Composable
+internal fun restAddPillFill(): Color = restAddPillFillFor(MaterialTheme.colorScheme)
+
+internal fun restAddPillFillFor(scheme: ColorScheme): Color =
+    if (scheme.surface.luminance() < 0.5f) scheme.onSecondaryContainer.copy(alpha = 0.16f)
+    else scheme.onSecondaryContainer.copy(alpha = 0.11f)
+
+@Composable
+internal fun restAddPillContent(): Color = restAddPillContentFor(MaterialTheme.colorScheme)
+
+internal fun restAddPillContentFor(scheme: ColorScheme): Color = scheme.onSecondaryContainer
+
+/** Deep ink tactile keycap fill & ink for the active rest bar's `Skip` pill button (mirrors RestAlarmBar's ink Stop). */
+@Composable
+internal fun restSkipPillFill(): Color = restSkipPillFillFor(MaterialTheme.colorScheme)
+
+internal fun restSkipPillFillFor(scheme: ColorScheme): Color =
+    if (scheme.surface.luminance() < 0.5f) scheme.surfaceContainerLow else scheme.onSecondaryContainer
+
+@Composable
+internal fun restSkipPillContent(): Color = restSkipPillContentFor(MaterialTheme.colorScheme)
+
+internal fun restSkipPillContentFor(scheme: ColorScheme): Color =
+    if (scheme.surface.luminance() < 0.5f) scheme.onSurface else scheme.secondaryContainer
+
+/** Active rest card's 4 dp inset progress rail fill (>= 3:1 graphical contrast on secondaryContainer in both themes). */
+@Composable
+internal fun restRailFill(): Color = restRailFillFor(MaterialTheme.colorScheme)
+
+internal fun restRailFillFor(scheme: ColorScheme): Color =
+    if (scheme.surface.luminance() < 0.5f) SignalAmber else Color(0xFFB56E00)
+
+/** Quiet regular-weight eyebrow for floating timer bars ("Rest · alerts may be late", "Rest over", stopwatch name). */
+@Composable
+internal fun instrumentEyebrowStyle(): TextStyle =
+    MaterialTheme.typography.labelMedium.copy(
+        fontWeight = FontWeight.Normal,
+        lineHeight = 14.sp,
+        letterSpacing = 0.2.sp
+    )
+
+/** Track behind the active rest card's 4 dp inset progress rail. */
+@Composable
+internal fun restRailTrack(): Color = restRailTrackFor(MaterialTheme.colorScheme)
+
+internal fun restRailTrackFor(scheme: ColorScheme): Color =
+    if (scheme.surface.luminance() < 0.5f) scheme.onSecondaryContainer.copy(alpha = 0.22f)
+    else scheme.onSecondaryContainer.copy(alpha = 0.16f)
+
 /** A logged set's value in the ledger: condensed and large, the same for single sets and sets with drops. */
 @Composable
 internal fun ledgerValueStyle(): TextStyle = MaterialTheme.typography.displaySmall.copy(fontSize = 24.sp, lineHeight = 28.sp)
@@ -1145,10 +1262,11 @@ internal fun FitText(
     minScale: Float = 0.6f
 ) {
     val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val fontScale = LocalDensity.current.fontScale
     val styled = if (fontWeight != null) style.copy(fontWeight = fontWeight) else style
     androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
         val width = constraints.maxWidth
-        val fitted = remember(text, styled, width) {
+        val fitted = remember(text, styled, width, minScale, measurer, fontScale) {
             if (!constraints.hasBoundedWidth) return@remember styled
             var scale = 1f
             while (scale > minScale &&
@@ -1306,7 +1424,7 @@ internal fun PillTab(
     val presses = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val pressed by presses.collectIsPressedAsState()
     // Only a tab you're moving to gives under the finger; the selected one keeps its pill's size.
-    val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed && !selected) 0.96f else 1f,
+    val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed && !selected) com.rebuild.ui.theme.Motion.PressScale else 1f,
         com.rebuild.ui.theme.Motion.press(),
         label = "tab-press")
     Box(
@@ -1334,8 +1452,9 @@ internal fun PillTab(
 internal fun fittedTabStyle(labels: List<String>, width: Int, padding: Dp,
     base: TextStyle = MaterialTheme.typography.titleSmall): TextStyle {
     val measurer = androidx.compose.ui.text.rememberTextMeasurer()
-    val pad = with(androidx.compose.ui.platform.LocalDensity.current) { (padding * 2).roundToPx() }
-    return remember(labels, width, base, pad) {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val pad = with(density) { (padding * 2).roundToPx() }
+    return remember(labels, width, base, pad, measurer, density.fontScale) {
         val room = width / labels.size - pad
         fun widest(scale: Float) = labels.maxOf {
             measurer.measure(it, base.scaled(scale), maxLines = 1, softWrap = false).size.width

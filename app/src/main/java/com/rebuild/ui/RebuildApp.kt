@@ -18,8 +18,10 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import kotlin.math.roundToInt
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.animation.core.Animatable
 import com.rebuild.domain.RestTimer
@@ -41,10 +43,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -173,6 +171,7 @@ internal class Navigator(initial: List<String>) {
     }
 
     fun select(tab: Tab) {
+        if (stack.size == 1 && current == tab.route) return
         stack.clear()
         stack.add(tab.route)
     }
@@ -254,8 +253,8 @@ fun RebuildApp(
         // Setup's last step (rest alerts) comes after the plan is saved, so it's shown by this flag, not the data.
         var setupRestStep by rememberSaveable { mutableStateOf(false) }
         val restEnd = remember { RestEndState() }
-        // Where the rest bar's top edge was, so a sweep at its end starts from the bar itself.
-        var restBarTop by remember { mutableStateOf<Float?>(null) }
+        // Where the rest bar's amber card sits on screen, so a sweep grows from its exact rounded bounds.
+        var restBarBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
         // The runner is per repository (a new one gets a fresh runner), but what it saves (an open receipt) lives under
         // a stable key, so it is found again after the process is killed and the repository rebuilt.
         val runnerSaved = viewModel(key = "rebuild-runner-saved") { SavedHandle(createSavedStateHandle()) }.handle
@@ -418,15 +417,19 @@ fun RebuildApp(
         val activeWorkout = state.activeWorkout
         val switchingEntry = if (route == Routes.WORKOUT) activeWorkout?.exercises?.find { it.id == switchingId } else null
         val bottomNav = showsNav(route) && !wide
-        val base = when {
-            // The navigation bar paints its own tone; around a floating rest pill the canvas shows.
-            bottomNav -> MaterialTheme.colorScheme.surface
-            // On the workout the pill floats on the dock's tone, so dock and pill read as one base.
-            // Only when the entry dock is pinned at the bottom; at large text or in landscape it scrolls inline.
-            (timer != null || skipped != null) && route == Routes.WORKOUT && dockPinned() ->
-                MaterialTheme.colorScheme.surfaceContainer
-            timer != null || skipped != null -> MaterialTheme.colorScheme.surface
-            else -> MaterialTheme.colorScheme.surfaceContainerHighest
+        val workoutDockPinned = route == Routes.WORKOUT && dockPinned() && activeWorkout?.exercises?.isNotEmpty() == true
+        val targetBase = if (workoutDockPinned && restPresent && !chrome.peeking) {
+            MaterialTheme.colorScheme.surfaceContainer
+        } else {
+            MaterialTheme.colorScheme.surface
+        }
+        val base by androidx.compose.animation.animateColorAsState(targetBase, Motion.colourSpec(), label = "bars-base")
+        val paintBarsBacking = !chrome.peeking && base != MaterialTheme.colorScheme.surface
+        // Beside the rail the rail already consumes the Start cutout/bar inset, so shared bars only pad End.
+        val barHorizontalInsets = if (wide && showsNav(route)) {
+            WindowInsets.safeDrawing.only(WindowInsetsSides.End)
+        } else {
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
         }
         // Test tags double as Android resource IDs, so an on-device driver (uiautomator, the verify-rebuild skill) can
         // find controls by the same stable handles the tests use instead of by visible text. Nothing visible changes.
@@ -440,65 +443,63 @@ fun RebuildApp(
                 chrome = chrome,
                 targetRoute = route,
                 barsBase = base,
+                paintBarsBacking = paintBarsBacking,
                 // Under the receipt or switch sheet the app (including rest/nav bars) is inert: no input, nothing for screen readers.
                 modifier = if (receiptFor != null || switchingEntry != null) INERT else Modifier,
                 navBar = if (navWanted && !wide && !setupShown) ({
-                    NavigationBar {
-                        Tab.entries.forEach { tab ->
-                            NavigationBarItem(
-                                selected = nav.tab == tab,
-                                onClick = { nav.select(tab) },
-                                icon = { RebuildIcon(tab.icon, contentDescription = null) },
-                                label = { Text(tab.label) }
-                            )
-                        }
-                    }
+                    RebuildNavBar(selected = nav.tab, onSelect = nav::select)
                 }) else null,
                 rail = if (navWanted && wide && !setupShown) ({
-                    NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-                        Spacer(Modifier.weight(1f))
-                        Tab.entries.forEach { tab ->
-                            NavigationRailItem(
-                                selected = nav.tab == tab,
-                                onClick = { nav.select(tab) },
-                                icon = { RebuildIcon(tab.icon, contentDescription = null) },
-                                label = { Text(tab.label) }
-                            )
-                        }
-                        Spacer(Modifier.weight(1f))
-                    }
+                    RebuildNavRail(selected = nav.tab, onSelect = nav::select)
                 }) else null,
                 // On the workout screen the stopwatch is shown where it times; everywhere else it stays one tap away.
                 watchBar = if (!watchPresent) null else ({
                     val w = watch ?: lastWatch[0]
                     if (w != null) Box(
                         Modifier.revealed(watchReveal::value) { chrome.watchFull = it }
-                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                            .windowInsetsPadding(barHorizontalInsets)
+                            .padding(top = if (route != Routes.WORKOUT) FLOATING_BAR_TOP_GAP else 0.dp)
                     ) {
                         // An editor's unsaved draft would be lost by leaving it, so the way back is through Back.
                         StopwatchBar(env, w, onOpen = if (Routes.isEditor(route) ||
-                            state.activeWorkoutId != w.workoutId) null else ({ nav.push(Routes.WORKOUT) }))
+                            state.activeWorkoutId != w.workoutId) null else ({ nav.push(Routes.WORKOUT) }),
+                            aboveNavBar = bottomNav && !restPresent,
+                            floatingOverPage = route != Routes.WORKOUT)
                     }
                 }),
                 restBar = if (!restPresent) null else ({
                     val face = restFace ?: lastRestFace[0]
-                    // The ringing alarm takes the rest bar's place, so Stop is where the eye already is. Two amber
-                    // bars in one place: the new one fades in over the old, which never dims.
+                    // The ringing alarm or skip undo takes the rest bar's place in the exact same 20 dp silhouette.
                     if (face != null) FadeInOver(
                         face,
                         modifier = Modifier.revealed(restReveal::value) { chrome.restFull = it },
-                        contentKey = { it is BarFace.Alarm },
+                        contentAlignment = androidx.compose.ui.Alignment.BottomStart,
+                        contentKey = { it::class },
                         label = "rest-bar-face"
                     ) { shown ->
-                        Box(Modifier.background(base)
-                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+                        val overPage = route != Routes.WORKOUT
+                        Box(
+                            Modifier.windowInsetsPadding(barHorizontalInsets)
+                                .layout { measurable, constraints ->
+                                    val topPad = if (overPage) {
+                                        (FLOATING_BAR_TOP_GAP * (1f - watchReveal.value)).roundToPx().coerceAtLeast(0)
+                                    } else 0
+                                    val placeable = measurable.measure(constraints)
+                                    layout(placeable.width, placeable.height + topPad) {
+                                        placeable.place(0, topPad)
+                                    }
+                                }
+                        ) {
                             when (shown) {
-                                is BarFace.Rest -> Box(Modifier.onGloballyPositioned {
-                                    restBarTop = it.boundsInRoot().top
-                                }) { RestBar(env, shown.timer) }
+                                is BarFace.Rest -> RestBar(env, shown.timer, aboveNavBar = bottomNav,
+                                    onCardBounds = { if (!it.isEmpty) restBarBounds = it })
                                 is BarFace.Skipped -> SkippedRestBar(env, shown.timer,
-                                    minHeight = with(LocalDensity.current) { shown.heightPx.toDp() })
-                                is BarFace.Alarm -> RestAlarmBar(shown.since, clock, onStop = platform::stopRestAlarm)
+                                    minHeight = with(LocalDensity.current) { shown.heightPx.toDp() },
+                                    aboveNavBar = bottomNav,
+                                    floatingOverPage = overPage)
+                                is BarFace.Alarm -> RestAlarmBar(shown.since, clock, onStop = platform::stopRestAlarm,
+                                    aboveNavBar = bottomNav,
+                                    floatingOverPage = false)
                             }
                         }
                     }
@@ -573,7 +574,7 @@ fun RebuildApp(
             // Topmost: a rest ending over the receipt covers it.
             restEnd.current?.let { end ->
                 RestEndOverlay(end, restAlert, onDone = { restEnd.current = null },
-                    restBarTop = restBarTop.takeIf { !end.preview })
+                    restBarBounds = restBarBounds.takeIf { !end.preview })
             }
         }
     }
@@ -633,8 +634,9 @@ private suspend fun kotlinx.coroutines.CoroutineScope.move(
     }
     if (away != 0f) launch { outgoing.dx.animateTo(away, Motion.lateralExitSpec()) }
     // Chrome shift: the shared bars leave the navigation bar's top at once on a push, and reach it only once the layer
-    // leaving is half gone on a pop, so they never cover a layer drawn above 0.5.
-    if (navOut != null && navIn != navOut) launch {
+    // leaving is half gone on a pop, so they never cover a layer drawn above 0.5. At animation scale 0, snap in lockstep.
+    val scale = kotlin.coroutines.coroutineContext[androidx.compose.ui.MotionDurationScale]?.scaleFactor ?: 1f
+    if (navOut != null && navIn != navOut && scale > 0f) launch {
         if (navIn) snapshotFlow { outgoing.alpha.value }.first { it <= 0.5f }
         chrome.navShown.animateTo(if (navIn) 1f else 0f, Motion.chromeShiftSpec())
     } else {
@@ -946,14 +948,33 @@ private fun AppDestination(
             else -> ({ out?.alpha?.value ?: 0f })
         }
     }
+    val glassTransitionAlpha = remember(plan, leaving, peek) {
+        val target = book.motions[plan.target]
+        val out = leaving?.let { book.motions[it] }
+        val tGlass = showsBottomGlass(plan.targetRoute)
+        val lGlass = leavingRoute?.let(::showsBottomGlass)
+        when {
+            // Peeking a non-glass screen (Workout/Editor) over a glass screen: keep glass off until committed.
+            peek != null && !tGlass -> ({ 0f })
+            // Moving from a non-glass screen (Workout/Setup/Editor) to a glass screen: follow the reveal, never slam on Frame 1.
+            tGlass && lGlass == false -> when (plan.move) {
+                Move.POP -> ({ 1f - (out?.alpha?.value ?: 0f) })
+                else -> ({ target?.alpha?.value ?: 1f })
+            }
+            tGlass -> ({ 1f })
+            else -> ({ 0f })
+        }
+    }
     SideEffect {
         val tShows = showsNav(plan.targetRoute)
         val lShows = leavingRoute?.let(::showsNav)
         chrome.navAlpha = navAlpha
+        chrome.glassTransitionAlpha = glassTransitionAlpha
         chrome.navInteractive = tShows && (lShows == null || lShows) && peek == null
         // (A peer fading in over another keeps it above: it comes and goes with the screen that shows it.)
         chrome.navBeneath = (plan.move != Move.FADE && lShows != null && lShows != tShows) ||
             (peek != null && peek!!.showsNav != tShows)
+        chrome.peeking = peek != null
         onNavWanted(tShows || lShows == true || peek?.showsNav == true)
     }
 
@@ -1026,6 +1047,19 @@ private fun LayerBox(
     // frozen, the next time the layer is shown. Back on screen it starts still.
     val ripple = LocalRippleConfiguration.current
     val canvas = MaterialTheme.colorScheme.surface
+    val liveState = androidx.compose.runtime.rememberUpdatedState(isTarget || leaving)
+    val bottomInset = remember(chrome, layerRoute) {
+        BottomInset { chrome.floatingBottomPx(layerRoute, live = liveState.value) }
+    }
+    androidx.compose.runtime.DisposableEffect(chrome, bottomInset, isTarget, leaving) {
+        val reader: () -> Float = { bottomInset.fadeFraction() }
+        if (isTarget) chrome.targetBottomFade = reader
+        if (leaving) chrome.leavingBottomFade = reader
+        onDispose {
+            if (chrome.targetBottomFade === reader) chrome.targetBottomFade = { 0f }
+            if (chrome.leavingBottomFade === reader) chrome.leavingBottomFade = { 0f }
+        }
+    }
     Box(
         Modifier
             .layoutId(layerKey)
@@ -1049,9 +1083,17 @@ private fun LayerBox(
             // Input and screen readers reach only the target, from the transition's first frame.
             .then(if (isTarget) Modifier else INERT)
             .layerInsets(chrome, layerRoute, live = isTarget || leaving)
+            // While the phone nav bar sits beneath layers (push/pop/peek between a nav tab and Workout/Detail/Editor),
+            // clip the extended scroll viewport to the padded bounds without allocating an extra RenderNode per tab.
+            .drawWithContent {
+                if (chrome.navBeneath && !chrome.wide && showsNav(layerRoute)) {
+                    clipRect { this@drawWithContent.drawContent() }
+                } else drawContent()
+            }
     ) {
         CompositionLocalProvider(
             LocalLayerActive provides isTarget,
+            LocalBottomInset provides bottomInset,
             LocalRippleConfiguration provides ripple.takeIf { isTarget || leaving }
         ) {
             InactiveBack(disabled = !isTarget) { content(env) }
@@ -1212,11 +1254,24 @@ private sealed interface BarFace {
 }
 
 /**
- * A bar revealed from its top edge: it reports [reveal] of its full height (written to [full]) and shows its top part,
- * so a bottom-anchored bar rises with its edge. Read while measuring, in step with the layers' insets.
+ * Reveals a floating bottom bar without shearing its rounded bottom corners or overlapping the bar beneath it: reports
+ * [reveal] of its full height (so content and dock ride in lockstep) while anchoring the intact card to the foot of
+ * its revealed slot (`h - p.height`) and gliding at most [Motion.Nudge] (8 dp, within the 10 dp breathing gap).
  */
-private fun Modifier.revealed(reveal: () -> Float, full: (Int) -> Unit): Modifier = clipToBounds().layout { m, c ->
+private fun Modifier.revealed(reveal: () -> Float, full: (Int) -> Unit): Modifier = layout { m, c ->
     val p = m.measure(c.copy(minHeight = 0))
     full(p.height)
-    layout(p.width, (p.height * reveal()).roundToInt()) { p.place(0, 0) }
+    val r = reveal().coerceIn(0f, 1f)
+    val h = (p.height * r).roundToInt()
+    val nudgePx = Motion.Nudge.toPx()
+    layout(p.width, h) {
+        if (r > 0f) p.placeWithLayer(0, h - p.height) {
+            alpha = r
+            translationY = nudgePx * (1f - r)
+            val s = 0.97f + 0.03f * r
+            scaleX = s
+            scaleY = s
+            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+        }
+    }
 }

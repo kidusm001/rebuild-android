@@ -11,11 +11,11 @@ Everything visual comes from `ui/theme/Theme.kt` and the shared components in
 - **Color.** A warm tinted canvas with lighter (light) or raised (dark) cards,
   separated by tone, never by borders or dividers. Light: canvas `#F3EFE9`, cards
   `#FFFFFF`. Dark: canvas `#0F0E0D`, cards `#1D1B19`. Signal amber `#FFB224`
-  (`SignalAmber`) with ink labels (`#231500`) is the one action and rest color in both
-  themes: main buttons, the rest sheet, selection and today's progress. On dark, the
-  large fills (`primaryContainer`: main buttons, the rest and Up next sheets, the
-  alarm bar) soften to `#EBA42A`, where full-strength amber glared against the
-  near-black canvas. Small markers (calendar days, the current exercise's badge, chart
+  (`SignalAmber`) with ink labels (`#231500`) is the one action and alert color in both
+  themes: main buttons, the rest progress rail, the ringing alarm and Up next takeover,
+  selection and today's progress. On dark, the large fills (`primaryContainer`: main
+  buttons, the Up next sheet, the alarm bar) soften to `#EBA42A`, where full-strength
+  amber glared against the near-black canvas. Small markers (calendar days, the current exercise's badge, chart
   bars) stay `#FFB224`, and amber as text, lines and chart marks (`accentText()`:
   ledger values, chart lines and readouts, quiet text buttons, rings) stays full
   `#FFB224` on dark and is amber-ink `#6B4E0E` on light. Focus rings and selected
@@ -32,8 +32,8 @@ Everything visual comes from `ui/theme/Theme.kt` and the shared components in
   themselves in `headlineLarge` (32 sp, tight tracking); exercise and session names
   are `headlineMedium`. Logged sets use `ledgerValueStyle()`.
 - **Shape.** Buttons are full pills; chips, fields, tiles and exercise tabs 12 dp;
-  cards and grouped lists 20 dp (4 dp where grouped rows meet, with 2 dp gaps);
-  docks and the rest sheet 24–28 dp top corners; dialogs 32 dp.
+  cards, grouped lists, and floating instrument bars (rest, stopwatch, alarm) 20 dp
+  (4 dp where grouped rows meet, with 2 dp gaps); docks 24–28 dp top corners; dialogs 32 dp.
 - **Buttons.** Main actions are signal-amber pills (`Button`). Secondary actions
   are tonal pills (`SecondaryButton`). Destructive actions are red. In dialogs the
   confirm action is an amber (or red) pill and dismiss is a tonal pill; plain text
@@ -86,9 +86,26 @@ Everything visual comes from `ui/theme/Theme.kt` and the shared components in
   receipt lands; a long-press tick as Up next covers the screen and as a held
   exercise pill lifts, and a light tick each time it passes another. Motion never
   delays a tick.
-- **Navigation.** Bottom navigation bar on phones; a navigation rail at 600 dp and
-  wider. Predictive Back is enabled. Bars paint behind the gesture area in their
-  own color and ride above the keyboard. The four tabs are built once, warmed
+- **Navigation.** Compact floating capsule bottom navigation bar on phones (aligned
+  to the 20 dp card gutter above the gesture area, sliding a warm-amber pill behind
+  the active icon and label, with direct-manipulation hold-and-drag scrubbing across
+  tabs, discrete haptic ticks on tab boundaries, and release-to-commit onto the
+  highlighted tab); a compact navigation rail at 600 dp and wider.
+  Predictive Back is enabled. Bottom navigation rides above the keyboard, the
+  workout dock paints behind the gesture area in its own color, and shared rest
+  and stopwatch bars float consistently as 20 dp instrument cards aligned to the
+  20 dp grid across both the workout and tab screens (the active rest card glows in
+  warm `secondaryContainer` ember wash — sunlit amber-cream in light, ember-bronze in
+  dark — separating cleanly by tone with zero drop shadow, 8 dp above the nav capsule,
+  with large condensed numerals, a 4 dp pill-capped ember progress rail clear of the
+  20 dp corners, and two unmistakable tactile pill buttons: lifted tonal `+30 s` and
+  deep-ink `Skip` so Log set and Resume workout stay the sole signal-amber
+  CTAs; skipping cools the card to neutral paper/charcoal while the ringing alarm and Up
+  next takeover ignite it to full `primaryContainer` amber). Scrolling pages glide behind
+  the floating bottom chrome under the same frosted glass pane as the top header
+  (2 dp blur on Android 12+ under the page color at 91% uniformly across and beneath
+  the floating pills, with a 20 dp feathered top edge, 28 dp at large text, scaling
+  continuously to zero at scroll end). The four tabs are built once, warmed
   in the background after launch, and kept: switching tabs shows an
   already-built screen with its scroll position and sub-tab, fading in over
   the one it replaces (which stays whole beneath it until covered). Pushed screens come in from the right and leave the way
@@ -125,14 +142,18 @@ read the set by its own first stage; drops are never plotted. The set's editor l
 "Add a missed drop". Spoken: "Set 2: 42.5 kg per dumbbell × 9 @ 1 RIR, with
 1 drop: 32.5 kg per dumbbell × 7 @ 0 RIR."
 
-The rest bar is a full-width signal-amber sheet docked above the navigation (rounded
-top, square bottom): a small "Rest" label over a large condensed countdown, a tonal
-"+30 s", an ink Skip pill and Options, with a thin progress line along its foot.
-Skip sits a wider gap from +30 s. Skipping a rest with more than five seconds left
-keeps the bar in place for four seconds (longer if TalkBack asks for it), showing
-"Skipped" where the countdown was and Undo where Skip was; Undo brings back the same
-deadline, then the bar collapses as usual. −30 s and Set time (minute and second
-wheels) live in Options.
+The rest bar is a floating 20 dp warm ember instrument deck (`secondaryContainer`:
+sunlit amber-cream in light mode, ember-bronze in dark mode, aligned to the 20 dp
+card gutter and capped at 640 dp on wide windows, separating purely by tone with
+zero drop shadow across both the workout and tab screens): an accent "Rest" label
+over a large 40 sp condensed countdown, two tactile pill buttons (lifted tonal "+30 s"
+keycap and deep-ink "Skip") plus Options, with a 4 dp inset
+pill-capped ember progress rail clear of the 20 dp corners. Skipping a rest with
+more than five seconds left cools the card to neutral paper/charcoal in the exact
+same height for four seconds (longer if TalkBack asks for it), showing a calm
+"Skipped" title where the countdown was, Undo where Skip was, and a quiet dismiss
+icon in Options' slot; Undo brings back the same deadline, then the bar collapses
+as usual. −30 s and Set time (minute and second wheels) live in Options.
 Leaving the app during a rest shows a picture-in-picture countdown and an ongoing
 countdown notification. At text above 130% or in a short landscape window (under
 480 dp tall, keyboard or not) the bar folds into one line ("Rest 2:30 · alerts off")
@@ -442,7 +463,7 @@ physical-device or TalkBack speech certification.
 
 Icons use the curated Phosphor Bold family: a 24 dp optical box with a rounded
 outline about 2.25 dp thick, matching the semibold label weight and holding up
-in dark mode, on the amber rest bar and beside 200% text. Workout, history, plan
+in dark mode, on the floating rest/alarm cards and beside 200% text. Workout, history, plan
 and settings use barbell, clock-counter-clockwise, clipboard-text and sliders
 glyphs. Don't mix in another family or another Phosphor weight. Keep the visible tab
 labels and selected pill/color; selection never depends on an icon alone.

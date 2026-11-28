@@ -1,6 +1,7 @@
 package com.rebuild.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import com.rebuild.ui.theme.Dark
@@ -108,6 +109,37 @@ class ThemeTest {
             contrast(onSurfaceVariant, surfaceContainerLowest, 3.0)
             contrast(onPrimaryContainer, primaryContainer, 4.5)
             contrast(onPrimaryContainer, SignalAmber, 4.5)
+        }
+    }
+
+    @Test
+    fun floatingInstrumentCardPairsMeetContrastThresholds() {
+        listOf(Light, Dark).forEach { scheme ->
+            // Neutral floating instrument cards (SkippedRestBar, StopwatchBar).
+            val neutralCard = floatingCardFillFor(scheme)
+            val neutralPill = floatingCardPillFillFor(scheme).compositeOver(neutralCard)
+            contrast(scheme.onSurface, neutralCard, 4.5)
+            contrast(scheme.onSurfaceVariant, neutralCard, 4.5)
+            contrast(accentTextFor(scheme), neutralCard, 4.5)
+            contrast(scheme.onSurface, neutralPill, 4.5)
+
+            // Active warm-ember RestBar & RestPip instrument deck.
+            val restCard = restCardFillFor(scheme)
+            val restMuted = restCardMutedInkFor(scheme).compositeOver(restCard)
+            val restAddFill = restAddPillFillFor(scheme).compositeOver(restCard)
+            val restSkipFill = restSkipPillFillFor(scheme).compositeOver(restCard)
+            contrast(restCardInkFor(scheme), restCard, 4.5)
+            contrast(restMuted, restCard, 4.5)
+            contrast(accentTextFor(scheme), restCard, 4.5)
+            contrast(restAddPillContentFor(scheme), restAddFill, 4.5)
+            contrast(restSkipPillContentFor(scheme), restSkipFill, 4.5)
+            // 4 dp progress rail graphical contrast (>= 3.0:1 against the card face).
+            contrast(restRailFillFor(scheme), restCard, 3.0)
+
+            // RestEndTakeover "Rest over" / "Pause over" normal-size label over primaryContainer.
+            val takeoverLabel = scheme.onPrimaryContainer.copy(alpha = TAKEOVER_LABEL_ALPHA)
+                .compositeOver(scheme.primaryContainer)
+            contrast(takeoverLabel, scheme.primaryContainer, 4.5)
         }
     }
 

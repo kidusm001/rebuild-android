@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
@@ -216,6 +217,8 @@ class AccessibilityDeviceTest {
                 RebuildApp(repo, FakePlatform(PlatformStatus(false, false, true)), clock = { FIXED_NOW })
             }
         }
+        // Verify the floating bottom nav bar and compact rest bar at 200% text before entering the workout.
+        rule.onRoot().tryPerformAccessibilityChecks()
         rule.onNodeWithTag("start-scheduled").performScrollTo().performClick()
         rule.onRoot().tryPerformAccessibilityChecks()
         rule.onNodeWithTag("entry-kg").performScrollTo().performClick()
@@ -354,7 +357,7 @@ class AccessibilityDeviceTest {
     fun extraWorkoutPickerPerLegQuestionAndGoalDialogPassNativeChecks() {
         val repo = MainThreadCollection(introRepository())
         rule.setContent { RebuildApp(repo, FakePlatform(), clock = { FIXED_NOW }) }
-        rule.onNodeWithTag("start-empty").performScrollTo().performClick()
+        rule.onNodeWithTag("start-empty").scrollClearOfChrome().performClick()
         rule.waitUntil(5_000) { repo.state.value.activeWorkoutId != null }
         rule.onNodeWithTag("add-first-exercise").assertExists()
         rule.onRoot().tryPerformAccessibilityChecks()
@@ -447,14 +450,14 @@ class AccessibilityDeviceTest {
         })
         rule.setContent { RebuildApp(repo, FakePlatform(), clock = { FIXED_NOW }) }
         rule.onNodeWithText("Plan", substring = false).performClick()
-        rule.onNodeWithTag("plan-addition-addition-face-pull").performScrollTo()
-        rule.onNodeWithTag("plan-restore-intro-chest").performScrollTo()
+        rule.onNodeWithTag("plan-addition-addition-face-pull").scrollClearOfChrome()
+        rule.onNodeWithTag("plan-restore-intro-chest").scrollClearOfChrome()
         rule.onRoot().tryPerformAccessibilityChecks()
         captureEvidence("plan-removed-and-added")
-        rule.onNodeWithTag("plan-addition-addition-face-pull").performScrollTo().performClick()
+        rule.onNodeWithTag("plan-addition-addition-face-pull").scrollClearOfChrome().performClick()
         rule.onNodeWithTag("plan-remove-addition").tryPerformAccessibilityChecks()
         rule.onNodeWithText("Cancel").performClick()
-        rule.onNodeWithTag("plan-restore-intro-chest").performScrollTo().performClick()
+        rule.onNodeWithTag("plan-restore-intro-chest").scrollClearOfChrome().performClick()
         rule.waitUntil(5_000) { repo.state.value.planRemovals.isEmpty() }
 
         rule.onNodeWithText("History").performClick()
@@ -489,10 +492,10 @@ class AccessibilityDeviceTest {
             execute(Action.ScheduleRoutine("p-tue", Phase.INTRO_TWO, 2, "r-arms", alongside = true))
         })
         rule.setContent { RebuildApp(repo, FakePlatform(), clock = { FIXED_NOW }) }
-        rule.onNodeWithTag("also-today").performScrollTo()
+        rule.onNodeWithTag("also-today").scrollClearOfChrome()
         rule.onRoot().tryPerformAccessibilityChecks()
         captureEvidence("today-two-routines")
-        rule.onNodeWithTag("open-routines").performScrollTo().performClick()
+        rule.onNodeWithTag("open-routines").scrollClearOfChrome().performClick()
         rule.onRoot().tryPerformAccessibilityChecks()
         captureEvidence("routines-library")
         rule.onNodeWithTag("routine-row-r-arms").performClick()
@@ -545,12 +548,12 @@ class AccessibilityDeviceTest {
         rule.onNodeWithTag("move-confirm").assertIsNotEnabled().tryPerformAccessibilityChecks()
         captureEvidence("move-conflict")
         rule.onNode(hasText("Cancel") and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
-        rule.onNodeWithTag("plan-put-back-lower-b").performScrollTo()
+        rule.onNodeWithTag("plan-put-back-lower-b").scrollClearOfChrome()
         rule.onRoot().tryPerformAccessibilityChecks()
         captureEvidence("plan-taken-off")
         rule.onNodeWithTag("plan-put-back-lower-b").performClick()
         rule.waitUntil(5_000) { repo.state.value.scheduleRemovals.isEmpty() }
-        rule.onNodeWithTag("plan-occurrence-lower-b").performScrollTo()
+        rule.onNodeWithTag("plan-occurrence-lower-b").scrollClearOfChrome()
         rule.onRoot().tryPerformAccessibilityChecks()
         assertEquals(1, repo.state.value.placements.single().weekday)
     }
@@ -698,6 +701,39 @@ class AccessibilityDeviceTest {
                 Log.i("RebuildAccessibility", "$label provider=$rect semantic=${node.boundsInRoot} minimumPx=$minimum visible=${info.isVisibleToUser}")
             }
         }
+    }
+
+    /**
+     * performScrollTo() lines a row up with the scroll area's edge, which extends under the header glass and floating
+     * bottom glass. Nudges the parent scroll container until the row clears both panes before clicking or ATF checks.
+     */
+    private fun SemanticsNodeInteraction.scrollClearOfChrome(): SemanticsNodeInteraction {
+        performScrollTo()
+        rule.waitForIdle()
+        val node = fetchSemanticsNode()
+        var delta = 0f
+        val header = rule.onAllNodes(hasTestTag("screen-header")).fetchSemanticsNodes().firstOrNull()?.boundsInRoot
+        if (header != null) {
+            val topOverlap = header.bottom - node.boundsInRoot.top
+            if (topOverlap > 0f) delta = -topOverlap
+        }
+        val bottomGlass = rule.onAllNodes(hasTestTag("bottom-glass")).fetchSemanticsNodes().firstOrNull()?.boundsInRoot
+        if (bottomGlass != null && delta == 0f) {
+            val bottomOverlap = node.boundsInRoot.bottom - bottomGlass.top
+            if (bottomOverlap > 0f) delta = bottomOverlap
+        }
+        if (delta != 0f) {
+            var scrollable = node.parent
+            while (scrollable != null && scrollable.config.getOrNull(SemanticsActions.ScrollBy) == null) {
+                scrollable = scrollable.parent
+            }
+            val scrollBy = scrollable?.config?.getOrNull(SemanticsActions.ScrollBy)?.action
+            if (scrollBy != null) {
+                rule.runOnIdle { scrollBy(0f, delta) }
+                rule.waitForIdle()
+            }
+        }
+        return this
     }
 
     private fun captureEvidence(name: String) {
