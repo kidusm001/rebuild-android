@@ -4,6 +4,10 @@ Every version installs over the one before it with the same signing key and keep
 on, release APKs are built and published by [GitHub Actions](.github/workflows/release.yml); notes for each are in
 [docs/releases](docs/releases/).
 
+## 0.7.2 (version code 31)
+- The frosted glass around the bottom bar no longer blinks off for a moment when you go back from a workout or a past
+  workout.
+
 ## 0.7.1 (version code 30)
 - Top bar buttons (Back, Finish and the ⋮ menu) work with a normal finger tap again. Since 0.6.0 a tap that moved
   even slightly showed its press and then did nothing.
