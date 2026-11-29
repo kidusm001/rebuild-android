@@ -33,7 +33,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.flow.first
-import androidx.compose.ui.layout.onVisibilityChanged
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalInspectionMode
@@ -341,7 +343,7 @@ internal fun TrendChart(
 
 /**
  * How much of a chart's line is drawn, 0 to 1, and the modifier that tells it when the chart can be seen. A chart draws
- * itself in, left to right by Draw in, once [Motion.DrawInSeen] of it is on screen on the screen in front (a kept tab
+ * itself in, left to right by Draw in, once [Motion.DrawInSeen] of it is on the screen in front (a kept tab
  * built in the background, a pager page off to the side, or a card below the fold waits until it is seen), and again
  * whenever [key] (its data or range) changes. Once started it runs to the end even if the chart scrolls partly away, so a
  * half-drawn line never stays on screen. It draws once per [key]: a chart scrolled out of a list and back, or rebuilt
@@ -350,8 +352,19 @@ internal fun TrendChart(
 internal class DrawIn(private val drawn: Animatable<Float, *>, private val seen: MutableState<Boolean>) {
     /** The fraction to draw. A touched chart is shown whole, so a selected point is never ahead of the line. */
     fun fraction(touched: Boolean): Float = if (touched) 1f else drawn.value
-    /** Goes on the chart's canvas: the drawing starts once enough of it is in the window. */
-    val modifier: Modifier = Modifier.onVisibilityChanged(minFractionVisible = Motion.DrawInSeen) { seen.value = it }
+    /**
+     * Goes on the chart's canvas: the drawing starts once enough of it is in the window. Measured in the layout pass
+     * from its clipped bounds (a pager page off to the side or a card past the fold is clipped away), so it has no
+     * timer that could hold the line back.
+     */
+    val modifier: Modifier = Modifier.onGloballyPositioned { c ->
+        val area = c.size.width.toFloat() * c.size.height
+        // In a window too short to hold half of a tall chart, half of what the window can hold is enough.
+        val window = c.findRootCoordinates().size.let { it.width.toFloat() * it.height }
+        val needed = Motion.DrawInSeen * minOf(area, window)
+        val shown = c.boundsInWindow().let { area > 0f && it.width * it.height >= needed }
+        if (seen.value != shown) seen.value = shown
+    }
 }
 
 @Composable
@@ -377,13 +390,16 @@ internal fun rememberDrawIn(key: Any?): DrawIn {
  * stick out of the canvas (a ring at the top or the end, a label) are only cut on the right, and the reveal runs a ring's
  * width past the edge so the latest ring is whole before the clip goes.
  */
+/** How far past the right edge the reveal ends: wider than the latest ring (7 dp and half its stroke) sticks out. */
+internal val DrawInOvershoot = 12.dp
+
 internal inline fun DrawScope.drawnIn(fraction: Float, crossinline block: DrawScope.() -> Unit) {
     when {
         fraction <= 0f -> Unit
         fraction >= 1f -> block()
         else -> {
             val far = size.maxDimension
-            val right = (size.width + 12.dp.toPx()) * fraction
+            val right = (size.width + DrawInOvershoot.toPx()) * fraction
             clipRect(left = -far, top = -far, right = right, bottom = size.height + far) { block() }
         }
     }

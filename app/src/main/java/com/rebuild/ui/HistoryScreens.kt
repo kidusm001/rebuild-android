@@ -1267,7 +1267,7 @@ internal fun SetChart(
                     .chartSemantics(describe, sessions.size, selection.value, "$readValue, $readDetail") { selection.value = it }
                     .chartTouch(sessions.size, xs) { selection.value = it }
                     .then(drawIn.modifier)
-                    .testTag("set-chart")
+                    .testTag("set-chart-plot")
             ) {
                 val pad = inset.toPx()
                 val h = size.height - pad * 2

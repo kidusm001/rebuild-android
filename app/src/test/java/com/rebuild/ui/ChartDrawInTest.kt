@@ -1,11 +1,20 @@
 package com.rebuild.ui
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.ui.Modifier
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.geometry.Offset
 import com.rebuild.domain.Exercise
 import com.rebuild.domain.LoadUnit
 import com.rebuild.domain.LoggedSet
@@ -124,6 +133,63 @@ class ChartDrawInTest {
         val days = listOf("2026-10-18", "2026-10-25", "2026-11-01").map { LocalDate.parse(it).toEpochDay() * 86_400_000L }
         compose.mainClock.autoAdvance = false
         compose.setContent { RebuildTheme { SetChart("Reps", listOf(listOf(8.0, 7.0), listOf(9.0, 8.0), listOf(10.0, 9.0)), days) } }
-        assertDrawsIn("set-chart")
+        assertDrawsIn("set-chart-plot")
+    }
+
+    private val weights = listOf(listOf(
+        ChartPoint(LocalDate.parse("2026-09-01"), 82.0),
+        ChartPoint(LocalDate.parse("2026-10-01"), 81.0),
+        ChartPoint(LocalDate.parse("2026-11-10"), 80.0)))
+
+    @Test fun leftToItsClockTheChartEndsWhole() {
+        // The clock runs on its own and the check waits for idle, as the screenshot tour does.
+        compose.setContent {
+            RebuildTheme { Column { TrendChart(emptyList(), weights, LocalDate.parse("2026-09-01"), today, { oneDecimal(it) }, "Bodyweight") } }
+        }
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        assertTrue(inkOnTheRight("trend-chart", "idle") > 0)
+    }
+
+    private var pagerRef: PagerState? = null
+
+    @Test fun aChartOnAPageOffToTheSideWaitsUntilThePageIsShown() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            RebuildTheme {
+                val pages = rememberPagerState { 2 }
+                pagerRef = pages
+                // The page beside is composed and laid out, as History's are, but clipped out of the window.
+                HorizontalPager(pages, beyondViewportPageCount = 1) { page ->
+                    if (page == 1) Column { TrendChart(emptyList(), weights, LocalDate.parse("2026-09-01"), today, { oneDecimal(it) }, "Bodyweight") }
+                    else Box(Modifier.fillMaxSize())
+                }
+            }
+        }
+        compose.mainClock.advanceTimeBy(Motion.Draw * 3L)
+        compose.runOnUiThread { pagerRef!!.requestScrollToPage(1) }
+        assertDrawsIn("trend-chart")
+    }
+
+    @Test fun aRestoredChartIsWholeAtOnce() {
+        // Rotation, or a list item scrolled back into view: the chart has drawn in before, so it isn't drawn in again.
+        val restore = StateRestorationTester(compose)
+        compose.mainClock.autoAdvance = false
+        restore.setContent {
+            RebuildTheme { Column { TrendChart(emptyList(), weights, LocalDate.parse("2026-09-01"), today, { oneDecimal(it) }, "Bodyweight") } }
+        }
+        compose.mainClock.advanceTimeBy(Motion.Draw * 2L)
+        restore.emulateSavedInstanceStateRestore()
+        assertTrue("whole after restore", inkOnTheRight("trend-chart", "restored") > 0)
+    }
+
+    @Test fun touchingAChartMidDrawShowsItWhole() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            RebuildTheme { Column { TrendChart(emptyList(), weights, LocalDate.parse("2026-09-01"), today, { oneDecimal(it) }, "Bodyweight") } }
+        }
+        compose.mainClock.advanceTimeBy(Motion.Draw / 4L)
+        compose.onNodeWithTag("trend-chart").performTouchInput { down(Offset(left + 4f, centerY)); up() }
+        assertTrue("whole once touched", inkOnTheRight("trend-chart", "touched") > 0)
     }
 }
