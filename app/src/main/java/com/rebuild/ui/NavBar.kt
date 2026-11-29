@@ -167,6 +167,23 @@ internal fun computeTapFlightExpand(
     return (sin(PI * progress).toFloat() * peak).coerceAtLeast(0f)
 }
 
+/**
+ * Tap-flight swell that stays continuous when a flight is interrupted: the swell carried over from the previous
+ * flight ([carry]) eases out linearly across the new flight while the new bell rises, so the pill never drops a frame.
+ */
+internal fun carriedTapFlightExpand(
+    startSlot: Float,
+    targetSlot: Float,
+    currentSlot: Float,
+    carry: Float
+): Float {
+    val bell = computeTapFlightExpand(startSlot, targetSlot, currentSlot)
+    if (carry <= 0f) return bell
+    val span = targetSlot - startSlot
+    val progress = if (abs(span) < 0.05f) 1f else ((currentSlot - startSlot) / span).coerceIn(0f, 1f)
+    return maxOf(bell, carry.coerceIn(0f, 1f) * (1f - progress))
+}
+
 /** Maps live pill velocity (in slots/sec) to a smooth, asymptotically bounded horizontal stretch fraction. */
 internal fun computeVelocityStretch(velocitySlotsPerSec: Float): Float {
     val speed = abs(velocitySlotsPerSec)
@@ -185,7 +202,7 @@ internal fun computeNavLensScale(
     expand: Float,
     maxMagnification: Float = Motion.LiftScale
 ): Float {
-    val clampedExpand = expand.coerceIn(0f, 1.15f)
+    val clampedExpand = expand.coerceIn(0f, 1f)
     if (clampedExpand <= 0f) return 1f
     val proximity = (1f - abs(indicatorSlot - tabIndex) / NAV_LENS_FALLOFF_SLOTS).coerceIn(0f, 1f)
     val smooth = proximity * proximity * (3f - 2f * proximity)
@@ -232,6 +249,10 @@ internal fun RebuildNavBar(
     var flightActive by remember { mutableStateOf(false) }
     var flightStartSlot by remember { mutableFloatStateOf(selectedIndex.toFloat()) }
     var flightTargetSlot by remember { mutableFloatStateOf(selectedIndex.toFloat()) }
+    // Generation guard: an interrupted flight's `finally` must not clear the swell of the flight replacing it.
+    val flightGeneration = remember { intArrayOf(0) }
+    // Swell the pill already had when a flight was interrupted; decays across the new flight so height never pops.
+    var flightCarryExpand by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(selectedIndex, scrubbing, animOff) {
         if (!scrubbing) {
@@ -243,13 +264,17 @@ internal fun RebuildNavBar(
                     flightActive = false
                     indicatorSlot.snapTo(target)
                 } else {
+                    val generation = ++flightGeneration[0]
+                    flightCarryExpand = if (flightActive) {
+                        carriedTapFlightExpand(flightStartSlot, flightTargetSlot, indicatorSlot.value, flightCarryExpand)
+                    } else 0f
                     flightStartSlot = indicatorSlot.value
                     flightTargetSlot = target
                     flightActive = true
                     try {
                         indicatorSlot.animateTo(target, Motion.scrubSettle())
                     } finally {
-                        flightActive = false
+                        if (flightGeneration[0] == generation) flightActive = false
                     }
                 }
             }
@@ -259,7 +284,8 @@ internal fun RebuildNavBar(
     val pillExpanded = (holding || scrubbing) && !scrubCancelled
     val heldExpand by animateFloatAsState(
         targetValue = if (!animOff && pillExpanded) 1f else 0f,
-        animationSpec = Motion.scrubLift(),
+        // Bloom with a lively spring; collapse critically damped so release never dips below rest.
+        animationSpec = if (pillExpanded) Motion.scrubLift() else Motion.settle(),
         label = "nav-pill-expand"
     )
 
@@ -267,7 +293,7 @@ internal fun RebuildNavBar(
     fun currentExpand(): Float {
         if (animOff) return 0f
         val tapExpand = if (flightActive) {
-            computeTapFlightExpand(flightStartSlot, flightTargetSlot, indicatorSlot.value)
+            carriedTapFlightExpand(flightStartSlot, flightTargetSlot, indicatorSlot.value, flightCarryExpand)
         } else 0f
         return maxOf(heldExpand, tapExpand)
     }
@@ -334,7 +360,10 @@ internal fun RebuildNavBar(
                             val downPos = down.position
                             val startSelected = currentSelectedIndex
                             val downSlot = logicalSlotFor(downPos.x)
-                            val grabbedSelected = abs(downSlot - indicatorSlot.value) <= 0.65f
+                            // Only grab when the finger lands on the selected tab *and* the pill is resting there, so a
+                            // touch on a neighbouring tab or a moving pill is always an ordinary tap.
+                            val grabbedSelected = downSlot.roundToInt().coerceIn(0, count - 1) == startSelected &&
+                                abs(downSlot - indicatorSlot.value) <= 0.5f
                             val grabOffset = if (grabbedSelected) (indicatorSlot.value - downSlot).coerceIn(-0.45f, 0.45f) else 0f
                             val slop = viewConfiguration.touchSlop
                             val velocityTracker = VelocityTracker()
@@ -373,7 +402,11 @@ internal fun RebuildNavBar(
                                     if (!change.pressed) {
                                         // ACTION_CANCEL dispatches an already-consumed up; never commit on cancel.
                                         released = !change.isConsumed
-                                        if (released && (didScrub || didHoldHaptic)) {
+                                        // Suppress the click only after a real scrub or a long, deliberate hold;
+                                        // a slow re-tap of the selected tab still reaches `onSelect`.
+                                        val heldLong = change.uptimeMillis - down.uptimeMillis >=
+                                            viewConfiguration.longPressTimeoutMillis
+                                        if (released && (didScrub || (didHoldHaptic && heldLong))) {
                                             event.changes.forEach { it.consume() }
                                         }
                                         break
@@ -471,7 +504,8 @@ internal fun RebuildNavBar(
                             indicatorSlot.value
                         }
                         val expand = currentExpand()
-                        val stretch = if (animOff || scrubCancelled) {
+                        // `velocity` isn't snapshot state; reading `isRunning` guarantees a redraw back to rest.
+                        val stretch = if (animOff || scrubCancelled || !indicatorSlot.isRunning) {
                             0f
                         } else {
                             computeVelocityStretch(indicatorSlot.velocity)

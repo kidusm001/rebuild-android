@@ -34,7 +34,9 @@ import com.rebuild.data.MemoryPersistence
 import com.rebuild.data.RebuildRepository
 import com.rebuild.domain.Phase
 import com.rebuild.domain.RestTimer
+import com.rebuild.ui.theme.Motion
 import com.rebuild.ui.theme.RebuildTheme
+import kotlin.math.abs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -554,6 +556,27 @@ class NavBarTest {
     }
 
     @Test
+    fun interruptedTapFlightCarriesSwellWithoutPopping() {
+        val carry = computeTapFlightExpand(0f, 3f, 1.5f)
+        assertEquals("Carry 0 is the plain bell", computeTapFlightExpand(1f, 0f, 0.5f), carriedTapFlightExpand(1f, 0f, 0.5f, 0f), 0.0001f)
+        assertEquals("New flight starts at the swell it inherited", carry, carriedTapFlightExpand(1.5f, 0f, 1.5f, carry), 0.0001f)
+        var previous = carriedTapFlightExpand(1.5f, 0f, 1.5f, carry)
+        var slot = 1.5f
+        while (slot > 0f) {
+            slot = (slot - 0.05f).coerceAtLeast(0f)
+            val next = carriedTapFlightExpand(1.5f, 0f, slot, carry)
+            assertTrue("Swell changes smoothly across the interruption ($previous -> $next)", abs(next - previous) < 0.1f)
+            previous = next
+        }
+        assertEquals("Carried swell is gone on arrival", 0f, previous, 0.0001f)
+    }
+
+    @Test
+    fun navLensNeverExceedsLiftScale() {
+        assertTrue(computeNavLensScale(tabIndex = 1, indicatorSlot = 1f, expand = 1.15f) <= Motion.LiftScale + 0.0001f)
+    }
+
+    @Test
     fun navLensMagnifiesOnlyUnderExpandedPillAndSettlesToUnityAtRest() {
         for (i in 0..3) {
             assertEquals("Resting tab $i stays at 1.0x", 1f, computeNavLensScale(i, 1f, expand = 0f), 0.0001f)
@@ -610,5 +633,38 @@ class NavBarTest {
         compose.waitForIdle()
         assertEquals(listOf(Tab.PLAN, Tab.HOME), selectedEvents)
         compose.onNodeWithTag("nav-tab-${Tab.HOME.route}").assertIsSelected()
+    }
+    @Test
+    fun slowTapsOnNeighbouringAndSelectedTabsAreNeverSwallowed() {
+        val selectedEvents = mutableListOf<Tab>()
+        compose.setContent {
+            RebuildTheme {
+                Box(Modifier.width(400.dp)) {
+                    var selected by remember { mutableStateOf(Tab.HOME) }
+                    RebuildNavBar(selected = selected, onSelect = {
+                        selectedEvents += it
+                        selected = it
+                    })
+                }
+            }
+        }
+        fun slowTap(fraction: Float) {
+            compose.onNodeWithTag("bottom-nav").performTouchInput { down(Offset(width * fraction, centerY)) }
+            compose.mainClock.advanceTimeBy(220)
+            compose.onNodeWithTag("bottom-nav").performTouchInput {
+                advanceEventTime(220)
+                up()
+            }
+            compose.waitForIdle()
+        }
+        // Just inside History, next to the resting Today pill: an ordinary tap, never a grab.
+        slowTap(0.30f)
+        assertEquals(listOf(Tab.HISTORY), selectedEvents)
+        compose.onNodeWithTag("nav-tab-${Tab.HISTORY.route}").assertIsSelected()
+        selectedEvents.clear()
+
+        // A slow (past the hold haptic, short of a long press) re-tap of the selected tab still reaches onSelect.
+        slowTap(0.375f)
+        assertEquals(listOf(Tab.HISTORY), selectedEvents)
     }
 }
