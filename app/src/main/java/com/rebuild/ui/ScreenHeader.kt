@@ -707,10 +707,14 @@ internal fun HeaderGlass(page: Color, inset: HeaderInset, large: Boolean, modifi
  * The header as one layer over the page: taps on its empty space stay with it, never reaching a row scrolled beneath.
  * (Its child [HeaderGlass] marks itself an accessibility container so rows scrolled beneath are occluded for TalkBack
  * and accessibility checks without merging the header's own Back and Action controls.)
+ *
+ * Having a pointer handler is what keeps the page beneath from being hit (siblings below a hit one aren't tested); it
+ * must not consume. A finger's tap drifts a few pixels, and a button cancels its click when a move it saw is consumed
+ * after it, so consuming here left Back, Finish and More showing their press and doing nothing.
  */
 internal val CoversThePageBeneath: Modifier = Modifier
     .semantics { isTraversalGroup = true }
-    .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } }
+    .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
 
 /**
  * Leaf glass pane that blocks both pointer hits and accessibility visibility for rows scrolled beneath it.
