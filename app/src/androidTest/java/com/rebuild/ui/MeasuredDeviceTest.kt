@@ -135,7 +135,7 @@ class MeasuredDeviceTest {
             val window = rule.activity.window
             WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.ime())
         }
-        rule.waitUntil(5_000) { imeBottom == 0 }
+        rule.awaitImeHidden({ imeBottom })
         rule.waitForIdle()
     }
 

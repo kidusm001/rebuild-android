@@ -78,12 +78,12 @@ class DesignGeometryTest {
         rule.onNodeWithTag("log-set").performScrollTo().assertIsDisplayed()
         assertWholeEntry("Before keyboard", density, includeFields = false)
         rule.onNodeWithTag("entry-kg").performScrollTo().performClick()
-        rule.waitUntil(5_000) { ime > 0 && ime == target }
+        rule.awaitImeSettled({ ime }, { target })
         rule.waitForIdle()
         assertWholeEntry("With keyboard", density, includeFields = true)
         if (landscape) rule.onNodeWithTag("compact-entry-context").assertIsDisplayed()
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        rule.waitUntil(5_000) { ime == 0 }
+        rule.awaitImeHidden({ ime })
         rule.onNodeWithTag("exercise-picker").assertIsDisplayed()
         assertEquals("41", rule.onNodeWithTag("entry-kg").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
         assertTrue(repo.actions.none { it is Action.SaveSet || it is Action.AdjustRest || it is Action.SkipRest })

@@ -23,7 +23,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
@@ -59,8 +58,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 
-private const val IME_SETTLE_TIMEOUT_MS = 20_000L
-
 @RunWith(AndroidJUnit4::class)
 class AdaptiveUiTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
@@ -70,18 +67,6 @@ class AdaptiveUiTest {
         rule.activityRule.scenario.onActivity {
             it.enableEdgeToEdge()
             it.window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        }
-    }
-
-    /**
-     * Waits for the keyboard to finish sliding in. A cold Gboard on CI's software-rendered API 33 emulator can take
-     * well over 5 s to settle in landscape, so allow 20 s and report the inset values if it never settles.
-     */
-    private fun awaitImeSettled(imeBottom: () -> Int, imeTarget: () -> Int) {
-        try {
-            rule.waitUntil(IME_SETTLE_TIMEOUT_MS) { imeBottom() > 0 && imeBottom() == imeTarget() }
-        } catch (e: ComposeTimeoutException) {
-            throw AssertionError("Keyboard never settled: ime=${imeBottom()} target=${imeTarget()}", e)
         }
     }
 
@@ -213,9 +198,9 @@ class AdaptiveUiTest {
                 rule.onNodeWithTag("entry-kg").performTextReplacement(weight)
                 edits++
             } while ((imeBottom == 0 || imeBottom != imeTarget) && System.currentTimeMillis() < deadline)
-            awaitImeSettled({ imeBottom }, { imeTarget })
+            rule.awaitImeSettled({ imeBottom }, { imeTarget })
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-            rule.waitUntil(5_000) { imeBottom == 0 }
+            rule.awaitImeHidden({ imeBottom })
         }
         rule.waitForIdle()
         assertEquals(weight, rule.onNodeWithTag("entry-kg").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
@@ -240,9 +225,9 @@ class AdaptiveUiTest {
         rule.onNodeWithTag("start-scheduled").performScrollTo().performClick()
         rule.onNodeWithTag("entry-kg").performScrollTo().performClick()
         // Let the keyboard settle first so the field is measured in its final place.
-        awaitImeSettled({ imeBottom }, { imeTarget })
+        rule.awaitImeSettled({ imeBottom }, { imeTarget })
         rule.onNodeWithTag("entry-kg").performTextInput("42.5")
-        awaitImeSettled({ imeBottom }, { imeTarget })
+        rule.awaitImeSettled({ imeBottom }, { imeTarget })
         rule.waitForIdle()
         val rest = rule.onNodeWithTag("rest-bar").fetchSemanticsNode()
         listOf("entry-kg", "entry-reps", "entry-rir", "log-set").forEach { tag ->
@@ -272,7 +257,7 @@ class AdaptiveUiTest {
                 context.boundsInRoot.height, 1f)
         }
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        rule.waitUntil(5_000) { imeBottom == 0 }
+        rule.awaitImeHidden({ imeBottom })
         rule.onNodeWithTag("exercise-picker").assertIsDisplayed()
         assertEquals("42.5", rule.onNodeWithTag("entry-kg").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
         assertTrue(repo.actions.none { it is com.rebuild.domain.Action.SaveSet || it is com.rebuild.domain.Action.AdjustRest })
@@ -326,9 +311,9 @@ class AdaptiveUiTest {
         rule.onNodeWithTag("log-set").performScrollTo().assertTextContains("Add mini-set")
         rule.onNodeWithTag("entry-reps").performScrollTo().performClick()
         // The keyboard settles before the field changes, as in assertImeEntryGeometry.
-        awaitImeSettled({ imeBottom }, { imeTarget })
+        rule.awaitImeSettled({ imeBottom }, { imeTarget })
         rule.onNodeWithTag("entry-reps").performTextReplacement("4")
-        awaitImeSettled({ imeBottom }, { imeTarget })
+        rule.awaitImeSettled({ imeBottom }, { imeTarget })
         rule.waitForIdle()
         val rest = rule.onNodeWithTag("rest-bar").fetchSemanticsNode()
         rule.onNodeWithTag("rest-status").assertTextContains("Pause", substring = true)
@@ -364,7 +349,7 @@ class AdaptiveUiTest {
             assertTrue("$label needs a 48dp hit region", node.touchBoundsInRoot.width >= 144 && node.touchBoundsInRoot.height >= 144)
         }
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        rule.waitUntil(5_000) { imeBottom == 0 }
+        rule.awaitImeHidden({ imeBottom })
         rule.waitForIdle()
         assertEquals("4", rule.onNodeWithTag("entry-reps").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
         assertEquals("Checking the layout must not log, finish or change the pause", seeded, repo.actions)
