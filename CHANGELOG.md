@@ -4,6 +4,14 @@ Every version installs over the one before it with the same signing key and keep
 on, release APKs are built and published by [GitHub Actions](.github/workflows/release.yml); notes for each are in
 [docs/releases](docs/releases/).
 
+## 0.7.0 (version code 29)
+- A floating bottom bar: navigation is now a compact capsule over frosted glass, and content scrolls smoothly under it.
+  Hold the highlight and drag to scrub between tabs; the pill moves like a liquid lens, swelling and stretching in
+  flight and gently magnifying the tab beneath it.
+- A redesigned rest timer deck: warm surfaces, a large condensed countdown, an inset progress rail, and clear +30 s
+  and Skip pills.
+- Rest options shows a live countdown with −30 s and +30 s steps and a grouped Set time row.
+
 ## 0.6.0 (version code 28)
 - Switch exercise: swap an exercise during a workout from the hold menu or Switch exercise sheet (including unlogged
   exercises added today), with movement-aware grouped suggestions also in Edit plan, plan additions, and routines.
