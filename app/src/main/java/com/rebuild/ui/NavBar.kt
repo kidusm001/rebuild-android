@@ -47,6 +47,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,6 +81,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -103,6 +105,12 @@ private const val NAV_PILL_SQUASH_FACTOR = 0.88f
 private const val NAV_LENS_FALLOFF_SLOTS = 0.85f
 private const val NAV_RUBBER_FACTOR = 0.14f
 private const val NAV_RUBBER_LIMIT = 0.10f
+/** How fast (1/s) the held pill eases toward the finger when it has ground to make up; ~90% within 100 ms. */
+private const val NAV_SCRUB_CATCH_UP_RATE = 22f
+/** Within this many slots of the finger the held pill locks to it. */
+private const val NAV_SCRUB_LOCK_DISTANCE = 0.02f
+/** How fast (1/s) the stretch follows the pill's speed, so it eases off when the finger rests. */
+private const val NAV_SCRUB_VELOCITY_RATE = 30f
 private val TAB_LABELS = Tab.entries.map { it.label }
 
 internal data class NavPillRect(val left: Float, val top: Float, val width: Float, val height: Float)
@@ -253,6 +261,13 @@ internal fun RebuildNavBar(
     val flightGeneration = remember { intArrayOf(0) }
     // Swell the pill already had when a flight was interrupted; decays across the new flight so height never pops.
     var flightCarryExpand by remember { mutableFloatStateOf(0f) }
+    // While a scrub is held the pill is driven frame by frame from the finger (see the follower in the gesture), not
+    // by restarting an animation on every move: a restarted animation sits still on its first frame, so with a move
+    // arriving every frame the pill would trail the finger and only catch up once it stopped.
+    var following by remember { mutableStateOf(false) }
+    var followSlot by remember { mutableFloatStateOf(selectedIndex.toFloat()) }
+    var followVelocity by remember { mutableFloatStateOf(0f) }
+    fun shownSlot(): Float = if (following) followSlot else indicatorSlot.value
 
     LaunchedEffect(selectedIndex, scrubbing, animOff) {
         if (!scrubbing) {
@@ -293,7 +308,7 @@ internal fun RebuildNavBar(
     fun currentExpand(): Float {
         if (animOff) return 0f
         val tapExpand = if (flightActive) {
-            carriedTapFlightExpand(flightStartSlot, flightTargetSlot, indicatorSlot.value, flightCarryExpand)
+            carriedTapFlightExpand(flightStartSlot, flightTargetSlot, shownSlot(), flightCarryExpand)
         } else 0f
         return maxOf(heldExpand, tapExpand)
     }
@@ -386,11 +401,51 @@ internal fun RebuildNavBar(
                                 }
                             } else null
 
-                            fun moveIndicator(target: Float) {
-                                followJob?.cancel()
+                            // Where the finger puts the pill, and whether it's off-axis (heading home to the start tab).
+                            var fingerSlot = indicatorSlot.value
+                            var returning = false
+                            // Easing toward the finger rather than sitting under it: a scrub begun away from the pill,
+                            // or coming back on-axis after a cancel. Locks to the finger once it has caught up.
+                            var catchingUp = false
+
+                            fun follow(target: Float, offAxis: Boolean) {
+                                if (returning && !offAxis) catchingUp = true
+                                returning = offAxis
+                                fingerSlot = target
+                                if (followJob != null) return
+                                catchingUp = catchingUp || abs(target - indicatorSlot.value) > NAV_SCRUB_LOCK_DISTANCE
+                                followSlot = indicatorSlot.value
+                                followVelocity = 0f
+                                following = true
+                                // One loop for the whole scrub, never restarted per move.
                                 followJob = scope.launch {
-                                    if (animOff) indicatorSlot.snapTo(target)
-                                    else indicatorSlot.animateTo(target, Motion.scrubFollow())
+                                    var lastNanos = -1L
+                                    while (true) withFrameNanos { now ->
+                                        val dt = if (lastNanos < 0) 0f
+                                            else ((now - lastNanos) / 1_000_000_000f).coerceAtMost(0.05f)
+                                        lastNanos = now
+                                        val from = followSlot
+                                        val goal = if (returning) startSelected.toFloat() else fingerSlot
+                                        val next = when {
+                                            animOff -> goal
+                                            !returning && !catchingUp -> goal
+                                            else -> {
+                                                val eased = from + (goal - from) *
+                                                    (1f - exp(-dt * NAV_SCRUB_CATCH_UP_RATE))
+                                                if (!returning && abs(goal - eased) < NAV_SCRUB_LOCK_DISTANCE) {
+                                                    catchingUp = false
+                                                    goal
+                                                } else eased
+                                            }
+                                        }
+                                        if (dt > 0f) {
+                                            // Smoothed, so the stretch relaxes once the finger rests instead of popping.
+                                            val raw = (next - from) / dt
+                                            followVelocity += (raw - followVelocity) *
+                                                (1f - exp(-dt * NAV_SCRUB_VELOCITY_RATE))
+                                        }
+                                        followSlot = next
+                                    }
                                 }
                             }
 
@@ -454,7 +509,7 @@ internal fun RebuildNavBar(
                                                 lastHovered = startSelected
                                                 hoveredIndex = startSelected
                                             }
-                                            moveIndicator(startSelected.toFloat())
+                                            follow(startSelected.toFloat(), offAxis = true)
                                         } else {
                                             val rawSlot = logicalSlotFor(pos.x) + grabOffset
                                             val banded = rubberBand(rawSlot)
@@ -464,7 +519,7 @@ internal fun RebuildNavBar(
                                                 hoveredIndex = nextHovered
                                                 haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
                                             }
-                                            moveIndicator(banded)
+                                            follow(banded, offAxis = false)
                                         }
                                     }
                                 }
@@ -485,7 +540,17 @@ internal fun RebuildNavBar(
                                     if (commitIndex != startSelected) {
                                         currentOnSelect(Tab.entries[commitIndex])
                                     }
+                                    val releasedAt = followSlot
                                     scope.launch {
+                                        // The settle starts exactly where the pill was drawn, then takes over drawing.
+                                        // Drawing goes back to the settle even if the snap is interrupted, so the pill
+                                        // can never stay frozen at the drag's last position.
+                                        try {
+                                            indicatorSlot.snapTo(releasedAt)
+                                        } finally {
+                                            following = false
+                                            followVelocity = 0f
+                                        }
                                         if (animOff) indicatorSlot.snapTo(commitIndex.toFloat())
                                         else indicatorSlot.animateTo(
                                             targetValue = commitIndex.toFloat(),
@@ -498,17 +563,15 @@ internal fun RebuildNavBar(
                         }
                     }
                     .drawBehind {
-                        val visualSlot = if (layoutDirection == LayoutDirection.Rtl) {
-                            (count - 1) - indicatorSlot.value
-                        } else {
-                            indicatorSlot.value
-                        }
+                        val slot = shownSlot()
+                        val visualSlot = if (layoutDirection == LayoutDirection.Rtl) (count - 1) - slot else slot
                         val expand = currentExpand()
                         // `velocity` isn't snapshot state; reading `isRunning` guarantees a redraw back to rest.
-                        val stretch = if (animOff || scrubCancelled || !indicatorSlot.isRunning) {
-                            0f
-                        } else {
-                            computeVelocityStretch(indicatorSlot.velocity)
+                        val stretch = when {
+                            animOff || scrubCancelled -> 0f
+                            following -> computeVelocityStretch(followVelocity)
+                            !indicatorSlot.isRunning -> 0f
+                            else -> computeVelocityStretch(indicatorSlot.velocity)
                         }
                         val rect = computeNavPillRect(
                             rowWidth = size.width,
@@ -537,7 +600,7 @@ internal fun RebuildNavBar(
                         selected = tab == selected,
                         highlighted = highlighted,
                         suppressPress = scrubbing || holding,
-                        lensScale = { computeNavLensScale(index, indicatorSlot.value, currentExpand()) },
+                        lensScale = { computeNavLensScale(index, shownSlot(), currentExpand()) },
                         onClick = { onSelect(tab) },
                         labelStyle = labelStyle,
                         modifier = Modifier

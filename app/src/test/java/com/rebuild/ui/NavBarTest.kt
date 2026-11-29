@@ -17,6 +17,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -666,5 +668,62 @@ class NavBarTest {
         // A slow (past the hold haptic, short of a long press) re-tap of the selected tab still reaches onSelect.
         slowTap(0.375f)
         assertEquals(listOf(Tab.HISTORY), selectedEvents)
+    }
+
+    /**
+     * Mean x of the pixels drawn in exactly the pill's colour, as a fraction of the bar's width. Drawn by hand from the
+     * view so it works with the clock paused (a capture would wait for frames, letting the pill catch up).
+     */
+    private fun pillCentre(view: android.view.View, fill: Color): Float {
+        val bounds = compose.onNodeWithTag("bottom-nav").fetchSemanticsNode().boundsInRoot
+        val bitmap = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread { view.draw(android.graphics.Canvas(bitmap)) }
+        val target = fill.toArgb()
+        var sum = 0.0
+        var n = 0
+        for (y in bounds.top.toInt() until bounds.bottom.toInt()) for (x in bounds.left.toInt() until bounds.right.toInt()) {
+            if (bitmap.getPixel(x, y) == target) {
+                sum += x - bounds.left
+                n++
+            }
+        }
+        assertTrue("pill drawn", n > 0)
+        return (sum / n / bounds.width).toFloat()
+    }
+
+    @Test
+    fun heldPillStaysUnderAFingerMovingEveryFrame() {
+        var fill = Color.Unspecified
+        lateinit var view: android.view.View
+        compose.setContent {
+            view = androidx.compose.ui.platform.LocalView.current
+            RebuildTheme {
+                fill = MaterialTheme.colorScheme.secondaryContainer
+                Box(Modifier.width(400.dp)) {
+                    var selected by remember { mutableStateOf(Tab.HOME) }
+                    RebuildNavBar(selected = selected, onSelect = { selected = it })
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        // A real drag: one move per frame, from Today's centre (0.125) steadily across to Plan's (0.625).
+        compose.onNodeWithTag("bottom-nav").performTouchInput { down(Offset(width * 0.125f, centerY)) }
+        compose.mainClock.advanceTimeByFrame()
+        val steps = 20
+        for (i in 1..steps) {
+            compose.onNodeWithTag("bottom-nav").performTouchInput {
+                moveTo(Offset(width * (0.125f + 0.5f * i / steps), centerY), delayMillis = 16)
+            }
+            compose.mainClock.advanceTimeByFrame()
+        }
+        compose.mainClock.advanceTimeByFrame()
+        val centre = pillCentre(view, fill)
+        // Within a fifth of a tab of the finger while it is still moving, not left behind near where it started.
+        assertTrue("pill at $centre, finger at 0.625", abs(centre - 0.625f) < 0.05f)
+        compose.onNodeWithTag("bottom-nav").performTouchInput { up() }
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        compose.onNodeWithTag("nav-tab-${Tab.PLAN.route}").assertIsSelected()
     }
 }
