@@ -245,8 +245,12 @@ internal fun ScreenScaffold(
                     fadeFraction = { bottomInset.fadeFraction() },
                     alpha = appGlass.alpha,
                     featherPx = { bottomGlassGeom.featherPx },
-                    occludeModifier = (if (appGlass.interactive) OccludesThePageBeneath else INERT)
-                        .testTag("bottom-glass"),
+                    occludeModifier = when {
+                        // Invisible while the nav is beneath the layers: taps reach the screen sliding in.
+                        appGlass.passesInput -> Modifier
+                        appGlass.interactive -> OccludesThePageBeneath
+                        else -> INERT
+                    }.testTag("bottom-glass"),
                     modifier = Modifier.layoutId("scaffold-bottom-glass")
                 )
             }
