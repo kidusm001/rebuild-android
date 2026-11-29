@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.unit.height
 import com.rebuild.ui.theme.RebuildTheme
 import org.junit.Assert.assertEquals
@@ -473,6 +474,60 @@ class HeaderCollapseTest {
         assertEquals("glass starts at the rest card's top edge (after the 8 dp breathing gap)", rest.top, glass.top, 2f)
         assertTrue("phone navBeneath glass never covers the nav capsule beneath layers (${glass.bottom} vs ${nav.top})",
             glass.bottom <= nav.top + 1f)
+    }
+
+    /**
+     * Popping a past workout back onto History: the nav sits beneath the layers until the pop ends. The glass must stay
+     * composed (hidden by its alpha) through that, so it is already there in the very frame the layer stops clipping
+     * the list above the nav. Removing it from composition brought it back a frame late: a one-frame flash of the bare
+     * list behind the nav pill.
+     */
+    @Test fun navOnlyBottomGlassStaysComposedWhileNavIsBeneathLayers() {
+        val chrome = Chrome(navShownAtStart = true).apply {
+            wide = false
+            navBeneath = true
+        }
+        compose.setContent {
+            RebuildTheme {
+                chrome.density = androidx.compose.ui.platform.LocalDensity.current
+                val bottomInset = androidx.compose.runtime.remember {
+                    BottomInset { chrome.floatingBottomPx(Tab.HISTORY.route, live = true) }
+                }
+                AppFrame(
+                    chrome = chrome,
+                    targetRoute = Tab.HISTORY.route,
+                    barsBase = androidx.compose.material3.MaterialTheme.colorScheme.surface,
+                    paintBarsBacking = false,
+                    navBar = { RebuildNavBar(selected = Tab.HISTORY, onSelect = {}) },
+                    rail = null,
+                    watchBar = null,
+                    restBar = null,
+                    snackbar = {}
+                ) {
+                    androidx.compose.foundation.layout.Box(
+                        Modifier.layerInsets(chrome, Tab.HISTORY.route, live = true)
+                    ) {
+                        CompositionLocalProvider(LocalBottomInset provides bottomInset) {
+                            ScreenScaffold(title = "History") {
+                                ScrollBody { Spacer(Modifier.height(2000.dp)) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        val beneath = compose.onAllNodes(hasTestTag("bottom-glass")).fetchSemanticsNodes()
+        assertEquals("glass stays composed while the nav is beneath the layers", 1, beneath.size)
+        val bounds = beneath.single().boundsInRoot
+
+        compose.mainClock.autoAdvance = false
+        chrome.navBeneath = false
+        compose.mainClock.advanceTimeByFrame()
+        val settled = compose.onAllNodes(hasTestTag("bottom-glass")).fetchSemanticsNodes()
+        assertEquals("the same glass shows the frame the pop ends", 1, settled.size)
+        assertEquals("it does not move when the nav comes back above the layers", bounds, settled.single().boundsInRoot)
+        compose.mainClock.autoAdvance = true
     }
 
     @Test fun bottomGlassMovesCleanlyWithImeAtConstantHeight() {

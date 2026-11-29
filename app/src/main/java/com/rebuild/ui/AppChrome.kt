@@ -255,14 +255,17 @@ internal fun AppFrame(
     val barBacking = if (paintBarsBacking) Modifier.background(barsBase) else Modifier
     val appGlass = androidx.compose.runtime.remember { AppBottomGlass() }
     val bottomNav = navBar != null && !chrome.wide
-    // When phone nav sits beneath layers without floating bars, nav-only glass is hidden so layers can cover nav cleanly;
-    // when floating bars ARE present (e.g. WorkoutDetail <-> History with RestBar), glass stays above layers behind the bars.
-    val suppressedByNavBeneath = chrome.navBeneath && !chrome.wide && !hasBars
-    val glassShows = showsBottomGlass(targetRoute) && !suppressedByNavBeneath && (bottomNav || hasBars)
+    val glassShows = showsBottomGlass(targetRoute) && (bottomNav || hasBars)
     val glassAlpha: () -> Float = {
-        val barsOnly = chrome.navBeneath && !chrome.wide && hasBars
+        // Read at draw time, like the layer clip that hides the page beneath the nav while it sits beneath the layers,
+        // so the two flip in the same frame. Gating composition on navBeneath instead brought the glass back a frame
+        // after the clip dropped, flashing the bare list behind the nav pill as a pop onto a tab finished.
+        val beneath = chrome.navBeneath && !chrome.wide
         val base = when {
-            barsOnly -> chrome.barsReveal(targetRoute)
+            // Nav-only glass is hidden while the nav is beneath the layers, so they cover it cleanly.
+            beneath && !hasBars -> 0f
+            // With floating bars (e.g. WorkoutDetail <-> History with RestBar) it stays, behind only the bars.
+            beneath -> chrome.barsReveal(targetRoute)
             bottomNav && hasBars -> max(chrome.navAlpha(), chrome.barsReveal(targetRoute))
             bottomNav -> chrome.navAlpha()
             else -> chrome.barsReveal(targetRoute)
