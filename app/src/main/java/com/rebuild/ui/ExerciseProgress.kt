@@ -308,6 +308,7 @@ private fun TopSetPlot(
         with(density) { ticks.maxOf { measurer.measure(tickText(it, unit), axisStyle).size.width }.toDp() } + 8.dp
     }.coerceAtLeast(44.dp)
     val selection = rememberChartSelection(points)
+    val drawIn = rememberDrawIn(points)
     val selected = selection.value
     val latest = points.lastIndex
     val shown = selected ?: latest
@@ -348,6 +349,7 @@ private fun TopSetPlot(
                 Modifier.weight(1f).height(height)
                     .chartSemantics(describe, points.size, selected, state) { selection.value = it }
                     .chartTouch(points.size, xs) { selection.value = it }
+                    .then(drawIn.modifier)
                     .testTag("top-set-chart")
             ) {
                 val pad = inset.toPx()
@@ -414,27 +416,29 @@ private fun TopSetPlot(
                         }
                     }
                 }
-                // Split, the lines go unwashed: two washes would stack into a band under the lower line.
-                drawLines(single, 1f - progress, washed = true)
-                drawLines(apart, progress, washed = false)
-                // Dots: filled; the second workout's hollow out as the chart splits.
-                points.forEach { p ->
-                    val c = Offset(x(p), y(p.load))
-                    if (p in second && progress > 0f) {
-                        val r = (3f + progress).dp.toPx()
-                        drawCircle(lerp(line, card, progress), radius = r, center = c)
-                        drawCircle(line, radius = r, center = c, style = Stroke(width = 2.dp.toPx()))
-                    } else drawCircle(line, radius = 3.dp.toPx(), center = c)
-                }
-                // The ring marks the set the readout says: the latest until a dot is touched.
-                val c = Offset(x(points[shown]), y(points[shown].load))
-                drawCircle(card, radius = 7.dp.toPx(), center = c)
-                drawCircle(line, radius = 7.dp.toPx(), center = c, style = Stroke(width = 2.5.dp.toPx()))
-                labelled.forEach { i ->
-                    val emphasis = i == shown || i == latest
-                    val text = if (emphasis) bold[i] else plain[i]
-                    drawText(text, color = if (emphasis) colors.onSurface else colors.onSurfaceVariant,
-                        topLeft = Offset(drawn[i].left + gap / 2, drawn[i].top))
+                drawnIn(drawIn.fraction(touched = selected != null)) {
+                    // Split, the lines go unwashed: two washes would stack into a band under the lower line.
+                    drawLines(single, 1f - progress, washed = true)
+                    drawLines(apart, progress, washed = false)
+                    // Dots: filled; the second workout's hollow out as the chart splits.
+                    points.forEach { p ->
+                        val c = Offset(x(p), y(p.load))
+                        if (p in second && progress > 0f) {
+                            val r = (3f + progress).dp.toPx()
+                            drawCircle(lerp(line, card, progress), radius = r, center = c)
+                            drawCircle(line, radius = r, center = c, style = Stroke(width = 2.dp.toPx()))
+                        } else drawCircle(line, radius = 3.dp.toPx(), center = c)
+                    }
+                    // The ring marks the set the readout says: the latest until a dot is touched.
+                    val c = Offset(x(points[shown]), y(points[shown].load))
+                    drawCircle(card, radius = 7.dp.toPx(), center = c)
+                    drawCircle(line, radius = 7.dp.toPx(), center = c, style = Stroke(width = 2.5.dp.toPx()))
+                    labelled.forEach { i ->
+                        val emphasis = i == shown || i == latest
+                        val text = if (emphasis) bold[i] else plain[i]
+                        drawText(text, color = if (emphasis) colors.onSurface else colors.onSurfaceVariant,
+                            topLeft = Offset(drawn[i].left + gap / 2, drawn[i].top))
+                    }
                 }
             }
         }

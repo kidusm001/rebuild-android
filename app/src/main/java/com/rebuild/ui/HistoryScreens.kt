@@ -1230,6 +1230,7 @@ internal fun SetChart(
     val density = LocalDensity.current
     val inset = with(density) { axisStyle.lineHeight.toDp() } / 2
     val selection = rememberChartSelection(sessions to dates)
+    val drawIn = rememberDrawIn(sessions to dates)
     val shown = selection.value ?: sessions.lastIndex
     val readValue = sessionText(sessions[shown], readFormat)
     val readDetail = "${formatDate(dates[shown])} · ${countLabel(sessions[shown].size, "set")}"
@@ -1265,6 +1266,8 @@ internal fun SetChart(
                     .height(chartHeight)
                     .chartSemantics(describe, sessions.size, selection.value, "$readValue, $readDetail") { selection.value = it }
                     .chartTouch(sessions.size, xs) { selection.value = it }
+                    .then(drawIn.modifier)
+                    .testTag("set-chart")
             ) {
                 val pad = inset.toPx()
                 val h = size.height - pad * 2
@@ -1278,23 +1281,25 @@ internal fun SetChart(
                 fun yOf(v: Double) = pad + if (flat) h / 2 else h * (1f - ((v - min) / span).toFloat())
                 selection.value?.let { i -> drawLine(guide, Offset(xOf(i), 0f), Offset(xOf(i), size.height), strokeWidth = 1.dp.toPx()) }
                 // Each session's other sets are faint dots; its best set carries a smooth line with a soft wash beneath.
-                sessions.forEachIndexed { i, set ->
-                    val top = set.maxOrNull()
-                    set.forEach { v -> if (v != top) drawCircle(faint.copy(alpha = 0.45f), radius = 3.dp.toPx(), center = Offset(xOf(i), yOf(v))) }
-                }
-                val tops = sessions.mapIndexedNotNull { i, set -> set.maxOrNull()?.let { Offset(xOf(i), yOf(it)) } }
-                if (tops.size > 1) {
-                    // Straight segments: sets are discrete, and a curve would invent values between sessions.
-                    fun line() = Path().apply { moveTo(tops.first().x, tops.first().y); tops.drop(1).forEach { lineTo(it.x, it.y) } }
-                    val area = line().apply { lineTo(tops.last().x, size.height); lineTo(tops.first().x, size.height); close() }
-                    drawPath(area, Brush.verticalGradient(listOf(fill.copy(alpha = 0.35f), fill.copy(alpha = 0f))))
-                    drawPath(line(), color, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-                }
-                tops.forEach { drawCircle(color, radius = 2.5.dp.toPx(), center = it) }
-                val at = selection.value ?: sessions.lastIndex
-                tops.getOrNull(at)?.let { c ->
-                    drawCircle(cardColor, radius = 7.dp.toPx(), center = c)
-                    drawCircle(color, radius = 7.dp.toPx(), center = c, style = Stroke(width = 3.dp.toPx()))
+                drawnIn(drawIn.fraction(touched = selection.value != null)) {
+                    sessions.forEachIndexed { i, set ->
+                        val top = set.maxOrNull()
+                        set.forEach { v -> if (v != top) drawCircle(faint.copy(alpha = 0.45f), radius = 3.dp.toPx(), center = Offset(xOf(i), yOf(v))) }
+                    }
+                    val tops = sessions.mapIndexedNotNull { i, set -> set.maxOrNull()?.let { Offset(xOf(i), yOf(it)) } }
+                    if (tops.size > 1) {
+                        // Straight segments: sets are discrete, and a curve would invent values between sessions.
+                        fun line() = Path().apply { moveTo(tops.first().x, tops.first().y); tops.drop(1).forEach { lineTo(it.x, it.y) } }
+                        val area = line().apply { lineTo(tops.last().x, size.height); lineTo(tops.first().x, size.height); close() }
+                        drawPath(area, Brush.verticalGradient(listOf(fill.copy(alpha = 0.35f), fill.copy(alpha = 0f))))
+                        drawPath(line(), color, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    }
+                    tops.forEach { drawCircle(color, radius = 2.5.dp.toPx(), center = it) }
+                    val at = selection.value ?: sessions.lastIndex
+                    tops.getOrNull(at)?.let { c ->
+                        drawCircle(cardColor, radius = 7.dp.toPx(), center = c)
+                        drawCircle(color, radius = 7.dp.toPx(), center = c, style = Stroke(width = 3.dp.toPx()))
+                    }
                 }
             }
         }

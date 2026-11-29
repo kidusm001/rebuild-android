@@ -94,6 +94,7 @@ code. Nothing here is verified on a real GPU.
 | `Motion.Short` | 150 |
 | `Motion.Medium` | 220 |
 | `Motion.Long` | 300 |
+| `Motion.Draw` | 600 (Draw in only) |
 
 No delay tokens: every rule starts at t = 0 of its event. (The receipt, push, Target done and expand rules that used
 offsets in v1 now start at 0.)
@@ -154,6 +155,7 @@ The takeover's `spring(0.92, 420)` stays inside RestEndMotion.kt as part of the 
 | **Sheet in** | translationY full height→0, `Long`, `Arrive`; scrim 0→0.32, `Medium`, Linear | 98 % of travel at 200 ms |
 | **Sheet out** | translationY →full height, `Medium`, `Leave`; scrim →0 `Fast` Linear | — |
 | **Move within** | offset/position, `Medium`, `Standard` | — |
+| **Draw in** | a chart's line, wash, points, ring and rep labels revealed left to right (clip from x = 0 to a ring's width past the edge), `Draw`, `Travel`, from the frame the chart is seen; gridlines, axes, readout and touch are live from the first frame. Plays once `Motion.DrawInSeen` (half) of the chart is in the window (`onVisibilityChanged`) on the active layer, so a kept tab, an off-screen pager page or a card below the fold waits until seen; once started it runs to the end; once per data (saved, so scrolling back or rotating doesn't replay); a touch shows the chart whole; and when its data or range changes; whole from frame 1 at scale 0 | — |
 | **Page** | programmatic pager move, `Long`, `Standard` | — |
 | **Roll** | digit column clipped to its line box; new digit from ±100 % line height → 0, old to ∓100 %, `Short`, `Travel`, no alpha; direction = sign of the change | — |
 | **Chrome shift** | the shared bottom bars move by the nav bar's height, `Fast`, `Standard`; on push from t = 0, on pop from the frame the outgoing layer's alpha ≤ 0.5 | bars never overlap a layer whose alpha > 0.5 (on push 97.5 % of the shift is done when the incoming reaches 0.5) |
@@ -634,7 +636,9 @@ scale 5 for shape; every P0/P1 gets both).
 
 - **Where.** `ExerciseProgress.kt:252`, `:274`, `Charts.kt:246`.
 - **Should.** Range change: **Crossfade** (both charts). Split by workout: lines and labels **Move within**, key
-  **Expand/Collapse**. Touch selection instant.
+  **Expand/Collapse**. Touch selection instant. Every line chart (Body trend, Heaviest set, set charts) plays
+  **Draw in** when it first shows and on a new range or new data; the incoming view of a range Crossfade draws in
+  while it fades in. Splitting never replays it.
 
 #### P2-6 Dialogs
 
