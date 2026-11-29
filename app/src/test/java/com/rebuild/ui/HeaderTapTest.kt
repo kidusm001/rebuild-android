@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import com.rebuild.R
 import com.rebuild.ui.theme.RebuildTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -35,6 +37,7 @@ class HeaderTapTest {
     private var backs = 0
     private var actions = 0
     private var rowTaps = 0
+    private var menus = 0
 
     private fun screen() = compose.setContent {
         RebuildTheme {
@@ -44,6 +47,10 @@ class HeaderTapTest {
                 collapsesOnScroll = false,
                 actions = {
                     SecondaryButton(onClick = { actions++ }, modifier = Modifier.testTag("header-action")) { Text("Finish") }
+                    // The workout's overflow menu button, as it's built there.
+                    IconButton(onClick = { menus++ }) {
+                        RebuildIcon(R.drawable.ic_ellipsis_vertical, contentDescription = "More workout actions")
+                    }
                 }
             ) {
                 Text("Body")
@@ -74,6 +81,12 @@ class HeaderTapTest {
         screen()
         fingerTap(tag = "header-action")
         assertEquals(1, actions)
+    }
+
+    @Test fun headerMenuButtonTakesAFingerTapThatDrifts() {
+        screen()
+        fingerTap(description = "More workout actions")
+        assertEquals(1, menus)
     }
 
     @Test fun tapOnTheHeadersEmptySpaceNeverReachesTheRowBeneath() {
