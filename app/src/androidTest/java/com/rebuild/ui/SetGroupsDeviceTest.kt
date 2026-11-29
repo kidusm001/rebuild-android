@@ -309,7 +309,7 @@ class SetGroupsDeviceTest {
         rule.setContent { RebuildApp(repo, FakePlatform(), clock = { FIXED_NOW }) }
         rule.onNodeWithText("History").performClick()
         rule.onNodeWithTag("history-workouts").performScrollToNode(hasText("Upper A"))
-        rule.onNodeWithText("Upper A").performClick()
+        rule.onNodeWithText("Upper A").clearOfChrome(rule).performClick()
         // Five stages are two working sets, each one row: the set, then its drops or pauses as part of it.
         rule.onAllNodesWithTag("working-count")[0].assertTextEquals("Working sets: 2 of 2")
         rule.onNode(hasTestTag("group-row") and hasContentDescription(
@@ -424,7 +424,7 @@ class SetGroupsDeviceTest {
         rule.setContent { RebuildApp(repo, FakePlatform(), clock = { FIXED_NOW }) }
         rule.onNodeWithText("History").performClick()
         rule.onNodeWithTag("history-workouts").performScrollToNode(hasText("Upper A"))
-        rule.onNodeWithText("Upper A").performClick()
+        rule.onNodeWithText("Upper A").clearOfChrome(rule).performClick()
         rule.onAllNodesWithTag("working-count")[0].assertTextContains("Working sets: 3", substring = true)
         rule.onNode(hasTestTag("group-row") and hasContentDescription("Set 3:", substring = true)).performScrollTo().performClick()
         rule.onNodeWithTag("group-more").performClick()

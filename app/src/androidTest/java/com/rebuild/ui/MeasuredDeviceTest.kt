@@ -206,7 +206,7 @@ class MeasuredDeviceTest {
 
     /** Starts an empty extra workout from Home and adds library exercise [id] as its first. */
     private fun startExtraWith(repo: AppRepository, query: String, id: String): WorkoutExercise {
-        rule.onNodeWithTag("start-empty").performScrollTo().performClick()
+        rule.onNodeWithTag("start-empty").scrollClearOfChrome(rule).performClick()
         rule.waitUntil(5_000) { repo.state.value.activeWorkoutId != null }
         rule.onNodeWithTag("add-first-exercise").performClick()
         pick(query, id)
@@ -805,7 +805,7 @@ class MeasuredDeviceTest {
         launch(repo)
         rule.onNodeWithText("History").performClick()
         rule.onNodeWithTag("history-workouts").performScrollToNode(hasText(EXTRA_WORKOUT_NAME))
-        rule.onNodeWithText(EXTRA_WORKOUT_NAME).performClick()
+        rule.onNodeWithText(EXTRA_WORKOUT_NAME).clearOfChrome(rule).performClick()
         rule.onNodeWithContentDescription("Options for Treadmill").performScrollTo().performClick()
         rule.onNodeWithContentDescription("Add missed effort for Treadmill").performClick()
         assertDialogShows("Add a missed effort")

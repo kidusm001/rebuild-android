@@ -857,7 +857,10 @@ internal fun ChangeSplitScreen(env: AppEnv, onBack: () -> Unit) {
         }
     }
     ScreenScaffold(title = "Change split", onBack = onBack) {
-        ScrollBody {
+        androidx.compose.runtime.CompositionLocalProvider(
+            LocalBottomInset provides if (pinned) null else LocalBottomInset.current
+        ) {
+            ScrollBody {
             if (active != null) Note("${active.name} is in progress. Finish or discard it before changing your split.",
                 Modifier.testTag("split-locked"))
             Text("Answer again, or pick a split yourself. Your workouts so far, and the changes you made to this plan, " +
@@ -907,6 +910,7 @@ internal fun ChangeSplitScreen(env: AppEnv, onBack: () -> Unit) {
             }
             ErrorText(error)
             if (!pinned) switch()
+            }
         }
         // On roomy screens the switch stays in reach, as setup's Continue does, however long the preview gets.
         if (pinned) Column(Modifier.readableWidth().padding(horizontal = 20.dp, vertical = 12.dp)) { switch() }

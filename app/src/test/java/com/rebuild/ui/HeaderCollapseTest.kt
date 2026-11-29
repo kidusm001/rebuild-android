@@ -2,6 +2,7 @@ package com.rebuild.ui
 
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -248,6 +249,283 @@ class HeaderCollapseTest {
         compose.onNode(hasScrollAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 1500f) }
         compose.waitForIdle()
         assertTrue(!subtitleShown())
+    }
+
+    @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+    @Test fun bringingARowIntoViewClearsTheBottomGlass() {
+        val requester = androidx.compose.foundation.relocation.BringIntoViewRequester()
+        var scope: kotlinx.coroutines.CoroutineScope? = null
+        val chrome = Chrome(navShownAtStart = true)
+        compose.setContent {
+            RebuildTheme {
+                chrome.density = androidx.compose.ui.platform.LocalDensity.current
+                scope = androidx.compose.runtime.rememberCoroutineScope()
+                val bottomInset = androidx.compose.runtime.remember {
+                    BottomInset { chrome.floatingBottomPx(Tab.HOME.route, live = true) }
+                }
+                androidx.compose.runtime.DisposableEffect(chrome, bottomInset) {
+                    val reader: () -> Float = { bottomInset.fadeFraction() }
+                    chrome.targetBottomFade = reader
+                    onDispose { if (chrome.targetBottomFade === reader) chrome.targetBottomFade = { 0f } }
+                }
+                AppFrame(
+                    chrome = chrome,
+                    targetRoute = Tab.HOME.route,
+                    barsBase = androidx.compose.material3.MaterialTheme.colorScheme.surface,
+                    paintBarsBacking = false,
+                    navBar = { RebuildNavBar(selected = Tab.HOME, onSelect = {}) },
+                    rail = null,
+                    watchBar = null,
+                    restBar = null,
+                    snackbar = {}
+                ) {
+                    androidx.compose.foundation.layout.Box(
+                        Modifier.layerInsets(chrome, Tab.HOME.route, live = true)
+                    ) {
+                        CompositionLocalProvider(LocalBottomInset provides bottomInset) {
+                            ScreenScaffold(title = "Today") {
+                                ScrollBody {
+                                    Spacer(Modifier.height(1400.dp))
+                                    Text("Bottom target", Modifier.testTag("bottom-target").height(56.dp)
+                                        .bringIntoViewRequester(requester))
+                                    Spacer(Modifier.height(600.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.runOnIdle { scope!!.launch { requester.bringIntoView() } }
+        compose.waitForIdle()
+        val nav = compose.onNodeWithTag("bottom-nav").fetchSemanticsNode().boundsInRoot
+        val target = compose.onNodeWithTag("bottom-target", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue("the row lands above the floating bottom bar (${target.bottom} vs ${nav.top})",
+            target.bottom <= nav.top + 1f)
+    }
+
+    @Test fun bottomGlassBlocksBehindChromeButNeverEatsTouchesInItsHangingFeather() {
+        var rowTaps = 0
+        var tabSelected = Tab.HOME
+        val chrome = Chrome(navShownAtStart = true)
+        compose.setContent {
+            RebuildTheme {
+                chrome.density = androidx.compose.ui.platform.LocalDensity.current
+                val bottomInset = androidx.compose.runtime.remember {
+                    BottomInset { chrome.floatingBottomPx(Tab.HOME.route, live = true) }
+                }
+                androidx.compose.runtime.DisposableEffect(chrome, bottomInset) {
+                    val reader: () -> Float = { bottomInset.fadeFraction() }
+                    chrome.targetBottomFade = reader
+                    onDispose { if (chrome.targetBottomFade === reader) chrome.targetBottomFade = { 0f } }
+                }
+                AppFrame(
+                    chrome = chrome,
+                    targetRoute = Tab.HOME.route,
+                    barsBase = androidx.compose.material3.MaterialTheme.colorScheme.surface,
+                    paintBarsBacking = false,
+                    navBar = { RebuildNavBar(selected = tabSelected, onSelect = { tabSelected = it }) },
+                    rail = null,
+                    watchBar = null,
+                    restBar = null,
+                    snackbar = {}
+                ) {
+                    androidx.compose.foundation.layout.Box(
+                        Modifier.layerInsets(chrome, Tab.HOME.route, live = true)
+                    ) {
+                        CompositionLocalProvider(LocalBottomInset provides bottomInset) {
+                            ScreenScaffold(title = "Today") {
+                                LazyBody {
+                                    items(60) { i ->
+                                        Text("Row $i", Modifier.fillMaxWidth().height(56.dp).clickable { rowTaps++ })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        val nav = compose.onNodeWithTag("bottom-nav").fetchSemanticsNode().boundsInRoot
+        val glassNode = compose.onNodeWithTag("bottom-glass").fetchSemanticsNode()
+        val glass = glassNode.boundsInRoot
+        @Suppress("DEPRECATION")
+        assertTrue(
+            "bottom-glass must mark IsContainer so Compose's accessibility pass occludes rows behind it",
+            androidx.compose.ui.semantics.SemanticsProperties.IsContainer in glassNode.config
+        )
+        assertTrue(
+            "bottom-glass must not merge descendants or become screen-reader focusable",
+            !glassNode.config.isMergingSemanticsOfDescendants
+        )
+        // Tap in the side margin beside the floating capsule (inside BottomGlass, over scrolled rows).
+        compose.onRoot().performTouchInput {
+            click(androidx.compose.ui.geometry.Offset(6.dp.toPx(), (nav.top + nav.bottom) / 2f))
+        }
+        compose.waitForIdle()
+        assertEquals("tapping side margin of bottom glass never hits a row beneath", 0, rowTaps)
+        // Tap directly inside the 12 dp hanging feather above BottomGlass: touches MUST pass through to the row!
+        compose.onRoot().performTouchInput {
+            click(androidx.compose.ui.geometry.Offset(width / 2f, glass.top - 6.dp.toPx()))
+        }
+        compose.waitForIdle()
+        assertEquals("hanging feather above bottom glass never blocks row touches", 1, rowTaps)
+        compose.onNodeWithTag("nav-tab-${Tab.PLAN.route}").performClick()
+        compose.waitForIdle()
+        assertEquals("nav tabs still respond", Tab.PLAN, tabSelected)
+    }
+
+    @Test fun bottomGlassAlignsInWideRtlWithFloatingBar() {
+        val chrome = Chrome(navShownAtStart = true).apply { wide = true; restTargetShown = true }
+        compose.setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                RebuildTheme {
+                    chrome.density = androidx.compose.ui.platform.LocalDensity.current
+                    val bottomInset = androidx.compose.runtime.remember {
+                        BottomInset { chrome.floatingBottomPx(Tab.HOME.route, live = true) }
+                    }
+                    androidx.compose.runtime.DisposableEffect(chrome, bottomInset) {
+                        val reader: () -> Float = { bottomInset.fadeFraction() }
+                        chrome.targetBottomFade = reader
+                        onDispose { if (chrome.targetBottomFade === reader) chrome.targetBottomFade = { 0f } }
+                    }
+                    AppFrame(
+                        chrome = chrome,
+                        targetRoute = Tab.HOME.route,
+                        barsBase = androidx.compose.material3.MaterialTheme.colorScheme.surface,
+                        paintBarsBacking = false,
+                        navBar = null,
+                        rail = { RebuildNavRail(selected = Tab.HOME, onSelect = {}) },
+                        watchBar = null,
+                        restBar = { Text("Rest 2:00", Modifier.fillMaxWidth().height(56.dp)) },
+                        snackbar = {}
+                    ) {
+                        androidx.compose.foundation.layout.Box(
+                            Modifier.layerInsets(chrome, Tab.HOME.route, live = true)
+                        ) {
+                            CompositionLocalProvider(LocalBottomInset provides bottomInset) {
+                                ScreenScaffold(title = "Today") {
+                                    ScrollBody { Spacer(Modifier.height(2000.dp)) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        val rail = compose.onNodeWithTag("nav-rail").fetchSemanticsNode().boundsInRoot
+        val glass = compose.onNodeWithTag("bottom-glass").fetchSemanticsNode().boundsInRoot
+        assertEquals("RTL wide glass starts at left edge (0)", 0f, glass.left, 1f)
+        assertEquals("RTL wide glass stops at start of right-side rail", rail.left, glass.right, 1f)
+    }
+
+    @Test fun bottomGlassStaysActiveAboveFloatingBarsDuringPhoneNavBeneath() {
+        val chrome = Chrome(navShownAtStart = true).apply {
+            wide = false
+            navBeneath = true
+            restTargetShown = true
+        }
+        compose.setContent {
+            RebuildTheme {
+                chrome.density = androidx.compose.ui.platform.LocalDensity.current
+                val bottomInset = androidx.compose.runtime.remember {
+                    BottomInset { chrome.floatingBottomPx(Routes.workoutDetail("w1"), live = true) }
+                }
+                androidx.compose.runtime.DisposableEffect(chrome, bottomInset) {
+                    val reader: () -> Float = { bottomInset.fadeFraction() }
+                    chrome.targetBottomFade = reader
+                    onDispose { if (chrome.targetBottomFade === reader) chrome.targetBottomFade = { 0f } }
+                }
+                AppFrame(
+                    chrome = chrome,
+                    targetRoute = Routes.workoutDetail("w1"),
+                    barsBase = androidx.compose.material3.MaterialTheme.colorScheme.surface,
+                    paintBarsBacking = false,
+                    navBar = { RebuildNavBar(selected = Tab.HISTORY, onSelect = {}) },
+                    rail = null,
+                    watchBar = null,
+                    restBar = {
+                        androidx.compose.foundation.layout.Box(
+                            Modifier.fillMaxWidth().padding(top = FLOATING_BAR_TOP_GAP)
+                        ) { Text("Rest 2:00", Modifier.fillMaxWidth().height(56.dp).testTag("test-rest")) }
+                    },
+                    snackbar = {}
+                ) {
+                    androidx.compose.foundation.layout.Box(
+                        Modifier.layerInsets(chrome, Routes.workoutDetail("w1"), live = true)
+                    ) {
+                        CompositionLocalProvider(LocalBottomInset provides bottomInset) {
+                            ScreenScaffold(title = "Push", onBack = {}) {
+                                ScrollBody { Spacer(Modifier.height(2000.dp)) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        val glass = compose.onNodeWithTag("bottom-glass").fetchSemanticsNode().boundsInRoot
+        val rest = compose.onNodeWithTag("test-rest").fetchSemanticsNode().boundsInRoot
+        val nav = compose.onNodeWithTag("bottom-nav").fetchSemanticsNode().boundsInRoot
+        assertEquals("glass starts at the rest card's top edge (after the 8 dp breathing gap)", rest.top, glass.top, 2f)
+        assertTrue("phone navBeneath glass never covers the nav capsule beneath layers (${glass.bottom} vs ${nav.top})",
+            glass.bottom <= nav.top + 1f)
+    }
+
+    @Test fun bottomGlassMovesCleanlyWithImeAtConstantHeight() {
+        val imePx = androidx.compose.runtime.mutableIntStateOf(0)
+        val liveIme = object : androidx.compose.foundation.layout.WindowInsets {
+            override fun getLeft(density: androidx.compose.ui.unit.Density, layoutDirection: LayoutDirection) = 0
+            override fun getTop(density: androidx.compose.ui.unit.Density) = 0
+            override fun getRight(density: androidx.compose.ui.unit.Density, layoutDirection: LayoutDirection) = 0
+            override fun getBottom(density: androidx.compose.ui.unit.Density) = imePx.intValue
+        }
+        val chrome = Chrome(navShownAtStart = true)
+        compose.setContent {
+            RebuildTheme {
+                chrome.density = androidx.compose.ui.platform.LocalDensity.current
+                chrome.navigationBars = androidx.compose.foundation.layout.WindowInsets(bottom = 72)
+                chrome.ime = liveIme
+                val bottomInset = androidx.compose.runtime.remember {
+                    BottomInset { chrome.floatingBottomPx(Tab.HOME.route, live = true) }
+                }
+                androidx.compose.runtime.DisposableEffect(chrome, bottomInset) {
+                    val reader: () -> Float = { bottomInset.fadeFraction() }
+                    chrome.targetBottomFade = reader
+                    onDispose { if (chrome.targetBottomFade === reader) chrome.targetBottomFade = { 0f } }
+                }
+                AppFrame(
+                    chrome = chrome,
+                    targetRoute = Tab.HOME.route,
+                    barsBase = androidx.compose.material3.MaterialTheme.colorScheme.surface,
+                    paintBarsBacking = false,
+                    navBar = { RebuildNavBar(selected = Tab.HOME, onSelect = {}) },
+                    rail = null,
+                    watchBar = null,
+                    restBar = null,
+                    snackbar = {}
+                ) {
+                    androidx.compose.foundation.layout.Box(
+                        Modifier.layerInsets(chrome, Tab.HOME.route, live = true)
+                    ) {
+                        CompositionLocalProvider(LocalBottomInset provides bottomInset) {
+                            ScreenScaffold(title = "Today") {
+                                ScrollBody { Spacer(Modifier.height(2000.dp)) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        val before = compose.onNodeWithTag("bottom-glass").fetchSemanticsNode().boundsInRoot
+        imePx.intValue = 600
+        compose.waitForIdle()
+        val after = compose.onNodeWithTag("bottom-glass").fetchSemanticsNode().boundsInRoot
+        assertTrue("bottom glass rises with IME (${after.top} < ${before.top})", after.top < before.top - 400f)
     }
 }
 

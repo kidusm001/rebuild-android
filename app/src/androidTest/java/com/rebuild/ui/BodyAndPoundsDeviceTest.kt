@@ -27,8 +27,8 @@ class BodyAndPoundsDeviceTest {
         assertEquals("The saved snapshot must be exactly what the app shows", SnapshotCodec.decode(store.json), repo.state.value)
 
     private fun tap(tag: String) {
-        // Tabs and top-bar actions don't scroll; everything else is scrolled into view first.
-        rule.onNodeWithTag(tag).also { runCatching { it.performScrollTo() } }.performClick()
+        // Tabs and top-bar actions don't scroll; everything else is scrolled clear of frosted chrome first.
+        rule.onNodeWithTag(tag).also { runCatching { it.scrollClearOfChrome(rule) } }.performClick()
         rule.waitForIdle()
     }
 

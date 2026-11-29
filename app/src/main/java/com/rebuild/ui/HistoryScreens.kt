@@ -172,16 +172,38 @@ internal fun HistoryScreen(
         }
         // A horizontal drag on a chart reads the chart; anywhere else on a page it turns the page.
         // Every page stays composed, so a tap two tabs over moves through a built page instead of stalling on it.
-        HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth().testTag("history-pager"), key = { it },
+        val parentBottom = LocalBottomInset.current
+        val pagerBottom = rememberUnderBottom()
+        val pageInsets = remember(parentBottom) { List(HISTORY_TABS.size) { BottomInset { parentBottom?.height ?: 0 } } }
+        val pagerFade = remember(pager, pageInsets) {
+            {
+                val cur = pager.currentPage.coerceIn(pageInsets.indices)
+                val frac = pager.currentPageOffsetFraction
+                val a = pageInsets[cur].fadeFraction()
+                if (frac == 0f) a else {
+                    val next = (cur + if (frac > 0f) 1 else -1).coerceIn(pageInsets.indices)
+                    val b = pageInsets[next].fadeFraction()
+                    a + (b - a) * abs(frac).coerceIn(0f, 1f)
+                }
+            }
+        }
+        BindBottomFade(pagerBottom, LocalBottomPageActive.current, pagerFade)
+        HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth().reachUnderBottom(pagerBottom).testTag("history-pager"), key = { it },
             beyondViewportPageCount = HISTORY_TABS.size - 1, verticalAlignment = Alignment.Top) { page ->
-            Column(Modifier.fillMaxSize()) {
-                when {
-                    page == 2 -> BodyOverview(env, onWeight = { onNavigate(Routes.BODYWEIGHT) },
-                        onMeasurements = { onNavigate(Routes.MEASUREMENTS) }, onMeasure = { onNavigate(Routes.MEASURE) },
-                        onSite = { onNavigate(Routes.site(it)) })
-                    finished.isEmpty() -> NoFinishedWorkouts(onOpenToday)
-                    page == 0 -> WorkoutsPage(env, finished, onNavigate)
-                    else -> ExercisesPage(env, finished, onNavigate)
+            androidx.compose.runtime.CompositionLocalProvider(
+                LocalBottomInset provides pageInsets[page],
+                LocalBottomReached provides true,
+                LocalBottomPageActive provides true
+            ) {
+                Column(Modifier.fillMaxSize()) {
+                    when {
+                        page == 2 -> BodyOverview(env, onWeight = { onNavigate(Routes.BODYWEIGHT) },
+                            onMeasurements = { onNavigate(Routes.MEASUREMENTS) }, onMeasure = { onNavigate(Routes.MEASURE) },
+                            onSite = { onNavigate(Routes.site(it)) })
+                        finished.isEmpty() -> NoFinishedWorkouts(onOpenToday)
+                        page == 0 -> WorkoutsPage(env, finished, onNavigate)
+                        else -> ExercisesPage(env, finished, onNavigate)
+                    }
                 }
             }
         }
@@ -192,25 +214,35 @@ private val HISTORY_TABS = listOf("Workouts", "Exercises", "Body")
 
 @Composable
 private fun ColumnScope.NoFinishedWorkouts(onOpenToday: () -> Unit) {
+    val scroll = rememberScrollState()
+    val under = rememberUnderHeader()
+    val underBottom = rememberUnderBottom()
+    val bottomActive = LocalBottomPageActive.current
+    BindBottomFade(underBottom, bottomActive, rememberScrollBottomFade(scroll))
     // Centred in the upper part of the page, with an icon, so the empty page reads as intentional.
-    Column(
-        Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 32.dp, vertical = 48.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Box(Modifier.size(80.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh),
-            contentAlignment = Alignment.Center) {
-            RebuildIcon(R.drawable.ic_history, contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(36.dp))
+    ProvideUnderHeaderBringIntoView(under, underBottom) { inside ->
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padUnderBottom(underBottom)
+                .padding(horizontal = 32.dp, vertical = 48.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            inside {
+                Box(Modifier.size(80.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center) {
+                    RebuildIcon(R.drawable.ic_history, contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(36.dp))
+                }
+                Text("No finished workouts yet", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+                Text(
+                    "Finish a workout from Today and its sets, notes and exercise charts appear here.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Button(onClick = onOpenToday, modifier = Modifier.padding(top = 8.dp).heightIn(min = 48.dp)) { Text("Go to Today") }
+            }
         }
-        Text("No finished workouts yet", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
-        Text(
-            "Finish a workout from Today and its sets, notes and exercise charts appear here.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
-        )
-        Button(onClick = onOpenToday, modifier = Modifier.padding(top = 8.dp).heightIn(min = 48.dp)) { Text("Go to Today") }
     }
 }
 
@@ -925,17 +957,22 @@ internal fun ColumnScope.LazyBody(
     content: LazyListScope.() -> Unit
 ) {
     val under = rememberUnderHeader()
+    val underBottom = rememberUnderBottom()
+    val bottomReached = LocalBottomReached.current
+    val bottomActive = LocalBottomPageActive.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     under.scrolled = remember(state) { { state.canScrollBackward } }
-    ProvideUnderHeaderBringIntoView(under) { inside -> LazyColumn(
+    BindBottomFade(underBottom, bottomActive, rememberLazyBottomFade(state))
+    ProvideUnderHeaderBringIntoView(under, underBottom) { inside -> LazyColumn(
         modifier
             .weight(1f)
             .yieldsToFixedControls()
             .reachUnderHeader(under)
+            .then(if (bottomReached) Modifier else Modifier.reachUnderBottom(underBottom))
             .readableWidth(),
         state = state,
-        contentPadding = remember(under, density) {
-            UnderHeaderPadding(PaddingValues(horizontal = 20.dp, vertical = 8.dp), under, density)
+        contentPadding = remember(under, underBottom, density) {
+            UnderHeaderPadding(PaddingValues(horizontal = 20.dp, vertical = 8.dp), under, density, underBottom)
         },
         verticalArrangement = Arrangement.spacedBy(spacing)
     ) { InsideScope(this, inside).content() } }

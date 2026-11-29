@@ -1,6 +1,7 @@
 package com.rebuild.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -15,7 +17,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -154,35 +158,44 @@ internal fun TipCard(
 }
 
 /**
- * First-rest tip rendered inside the amber rest sheet above its foot progress line, keeping the sheet's silhouette
- * and ink-on-amber contrast.
+ * First-rest tip rendered as a quiet tonal inset inside the warm ember rest card, keeping tone-only separation
+ * (no borders or dividers) and top-aligned dismiss control matching [TipCard].
  */
 @Composable
 internal fun RestBarTip(visible: Boolean, onDismiss: () -> Unit) {
-    val ink = MaterialTheme.colorScheme.onPrimaryContainer
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.surface.luminance() < 0.5f
+    val insetFill = if (dark) colors.surfaceContainer.copy(alpha = 0.65f)
+        else colors.surfaceContainerLowest.copy(alpha = 0.65f)
+    val mutedInk = restCardMutedInk()
     AnimatedVisibility(visible = visible, enter = Motion.expand(), exit = Motion.collapse()) {
         Row(
-            Modifier.fillMaxWidth().testTag("tip-${Tip.REST_BAR.tag}")
-                .padding(start = 20.dp, end = 8.dp, top = 0.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(insetFill)
+                .testTag("tip-${Tip.REST_BAR.tag}")
+                .padding(start = 12.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Column(
-                Modifier.weight(1f).semantics(mergeDescendants = true) {},
+                Modifier.weight(1f).padding(vertical = 2.dp).semantics(mergeDescendants = true) {},
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text("Tip", style = overlineStyle(), color = ink)
+                Text("Tip", style = overlineStyle(), color = accentText())
                 Text(
                     "+30 s adds time, Skip moves on, and the options button sets a time. Change alerts in More › Rest alert.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = ink
+                    color = mutedInk
                 )
             }
             IconButton(
                 onClick = onDismiss,
                 modifier = Modifier.size(48.dp).testTag("dismiss-tip-${Tip.REST_BAR.tag}")
             ) {
-                RebuildIcon(R.drawable.ic_x, contentDescription = "Dismiss tip", tint = ink,
+                RebuildIcon(R.drawable.ic_x, contentDescription = "Dismiss tip", tint = mutedInk,
                     modifier = Modifier.size(18.dp))
             }
         }

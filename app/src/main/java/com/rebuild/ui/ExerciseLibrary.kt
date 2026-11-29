@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -36,9 +37,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -194,9 +197,11 @@ internal fun ExerciseLibraryPicker(
 ) {
     Dialog(onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-            KeyboardFirstBack(onDismiss, Modifier.fillMaxSize()) {
-                ExerciseLibraryScreen(env, onDismiss, onSelect, title, marked, markedLabel, measure, initialMuscle)
+        CompositionLocalProvider(LocalBottomInset provides null, LocalBottomReached provides false) {
+            Surface(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+                KeyboardFirstBack(onDismiss, Modifier.fillMaxSize()) {
+                    ExerciseLibraryScreen(env, onDismiss, onSelect, title, marked, markedLabel, measure, initialMuscle)
+                }
             }
         }
     }
@@ -241,9 +246,30 @@ private fun ExerciseLibraryContent(
     }
     val results = if (unfinishedOnly) needing.sortedBy { it.name.lowercase() }
     else searchExercises(exercises, query, muscle, equipment, measure)
-    LazyColumn(Modifier.fillMaxHeight().readableWidth().yieldsToFixedControls().testTag("library-results"),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
-        item {
+    val listState = rememberLazyListState()
+    val underHeader = rememberUnderHeader()
+    val underBottom = rememberUnderBottom()
+    val bottomReached = LocalBottomReached.current
+    val bottomActive = LocalBottomPageActive.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    underHeader.scrolled = remember(listState) { { listState.canScrollBackward } }
+    BindBottomFade(underBottom, bottomActive, rememberLazyBottomFade(listState))
+    ProvideUnderHeaderBringIntoView(underHeader, underBottom) { inside ->
+        LazyColumn(
+            Modifier
+                .fillMaxHeight()
+                .readableWidth()
+                .yieldsToFixedControls()
+                .reachUnderHeader(underHeader)
+                .then(if (bottomReached) Modifier else Modifier.reachUnderBottom(underBottom))
+                .testTag("library-results"),
+            state = listState,
+            contentPadding = remember(underHeader, underBottom, density) {
+                UnderHeaderPadding(PaddingValues(horizontal = 16.dp, vertical = 8.dp), underHeader, density, underBottom)
+            }
+        ) {
+            with(InsideScope(this, inside)) {
+            item {
             // A filled search pill, like the app's other fields, rather than a lone outlined box.
             val fill = tonalFill()
             androidx.compose.material3.TextField(
@@ -356,6 +382,8 @@ private fun ExerciseLibraryContent(
                 modifier = Modifier.testTag("library-${exercise.id}"), onClick = { onChoose(exercise) })
             // A long flat list of two-line rows: the hairlines show where one exercise ends and the next begins.
             HorizontalDivider()
+        }
+            }
         }
     }
 }

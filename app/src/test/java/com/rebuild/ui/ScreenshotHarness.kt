@@ -311,7 +311,10 @@ class ScreenshotHarness {
 
     /** Touches a chart [fraction] of the way across, as a finger would, so the shot shows a selected point. */
     private fun touchChart(tag: String, fraction: Float) {
-        compose.onAllNodes(hasTestTag(tag)).onFirst().performScrollTo().performTouchInput { click(Offset(width * fraction, centerY)) }
+        val node = compose.onAllNodes(hasTestTag(tag)).onFirst()
+        node.performScrollTo()
+        scrollClearOfHeader(node.fetchSemanticsNode())
+        node.performTouchInput { click(Offset(width * fraction, centerY)) }
         compose.waitForIdle()
     }
 
@@ -321,10 +324,11 @@ class ScreenshotHarness {
      * for it would hang (as it did in landscape, where the button is below the fold).
      */
     private fun tryAlertPaused() {
-        compose.onAllNodes(hasTestTag("rest-alert-try")).onFirst().performScrollTo()
-        compose.waitForIdle()
+        val node = compose.onAllNodes(hasTestTag("rest-alert-try")).onFirst()
+        node.performScrollTo()
+        scrollClearOfHeader(node.fetchSemanticsNode())
         compose.mainClock.autoAdvance = false
-        compose.onAllNodes(hasTestTag("rest-alert-try")).onFirst().performClick()
+        node.performClick()
     }
 
     /** Lets the alert finish and time run normally again. */
@@ -354,18 +358,27 @@ class ScreenshotHarness {
     }
 
     /**
-     * performScrollTo() lines a row up with the top of its scroll area, which sits under the glass header on a body
-     * that scrolls beneath it, and the header takes a tap there. Scrolls the row on until it clears the header.
+     * performScrollTo() lines a row up with the edges of its scroll area, which extend under the top header glass and
+     * the floating bottom glass, where those panes take the tap. Scrolls the row on until it clears both.
      */
     private fun scrollClearOfHeader(node: SemanticsNode) {
         compose.waitForIdle()
-        val header = compose.onAllNodes(hasTestTag("screen-header")).fetchSemanticsNodes().firstOrNull()?.boundsInRoot ?: return
-        val overlap = header.bottom - node.boundsInRoot.top
-        if (overlap <= 0f) return
+        var delta = 0f
+        val header = compose.onAllNodes(hasTestTag("screen-header")).fetchSemanticsNodes().firstOrNull()?.boundsInRoot
+        if (header != null) {
+            val topOverlap = header.bottom - node.boundsInRoot.top
+            if (topOverlap > 0f) delta = -topOverlap
+        }
+        val bottomGlass = compose.onAllNodes(hasTestTag("bottom-glass")).fetchSemanticsNodes().firstOrNull()?.boundsInRoot
+        if (bottomGlass != null && delta == 0f) {
+            val bottomOverlap = node.boundsInRoot.bottom - bottomGlass.top
+            if (bottomOverlap > 0f) delta = bottomOverlap
+        }
+        if (delta == 0f) return
         var scrollable: SemanticsNode? = node.parent
         while (scrollable != null && scrollable.config.getOrNull(SemanticsActions.ScrollBy) == null) scrollable = scrollable.parent
         val scrollBy = scrollable?.config?.getOrNull(SemanticsActions.ScrollBy)?.action ?: return
-        compose.runOnIdle { scrollBy(0f, -overlap) }
+        compose.runOnIdle { scrollBy(0f, delta) }
         compose.waitForIdle()
     }
 

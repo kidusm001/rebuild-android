@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.foundation.layout.Row
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -171,12 +172,16 @@ internal fun RestEndTakeover(
     shortPause: Boolean,
     onFinished: () -> Unit,
     modifier: Modifier = Modifier,
-    /** The rest bar's top edge, where the sheet grows from; null when there was no bar (a preview). */
-    startTop: Float? = null
+    /** The rest bar's screen rect, where the sheet grows from; null when there was no bar (a preview). */
+    startBounds: androidx.compose.ui.geometry.Rect? = null,
+    /** Invoked the moment the sheet starts dropping away so status bar icon contrast can restore immediately. */
+    onLeaving: () -> Unit = {}
 ) {
     val amber = MaterialTheme.colorScheme.primaryContainer // the sheet is a fill: softened on dark
+    val cardFill = restCardFill()
     val ink = MaterialTheme.colorScheme.onPrimaryContainer
     val finished by rememberUpdatedState(onFinished)
+    val leaving by rememberUpdatedState(onLeaving)
     val haptic = LocalHapticFeedback.current
     val start = if (still) 1f else 0f
     val cover = remember(key) { Animatable(start) }
@@ -217,15 +222,27 @@ internal fun RestEndTakeover(
         if (!still) {
             // The words leave first, so they don't ride the sheet down like a sticker; then the sheet drops.
             wordsOut.animateTo(1f, tween(120, easing = LinearEasing))
+            leaving()
             leave.animateTo(1f, Motion.sheetOutSpec())
         }
         finished()
     }
     val density = LocalDensity.current
-    /** The sheet's top edge: from the rest bar's top (or near the foot) up to the screen's top as it covers. */
-    fun sheetTop(height: Float): Float {
-        val from = (startTop ?: (height - with(density) { 120.dp.toPx() })).coerceIn(0f, height)
-        return from * (1f - cover.value.coerceIn(0f, 1f))
+    val clipPath = remember { androidx.compose.ui.graphics.Path() }
+    /** The sheet's rect as it grows from the floating rest card to cover the whole screen. */
+    fun sheetRect(width: Float, height: Float): androidx.compose.ui.geometry.Rect {
+        val c = cover.value.coerceIn(0f, 1f)
+        val fallbackTop = (height - with(density) { 120.dp.toPx() }).coerceIn(0f, height)
+        val fromLeft = (startBounds?.left ?: 0f).coerceIn(0f, width)
+        val fromTop = (startBounds?.top ?: fallbackTop).coerceIn(0f, height)
+        val fromRight = (startBounds?.right ?: width).coerceIn(fromLeft, width)
+        val fromBottom = (startBounds?.bottom ?: height).coerceIn(fromTop, height)
+        return androidx.compose.ui.geometry.Rect(
+            left = fromLeft * (1f - c),
+            top = fromTop * (1f - c),
+            right = fromRight + (width - fromRight) * c,
+            bottom = fromBottom + (height - fromBottom) * c
+        )
     }
     val numeral = MaterialTheme.typography.displayLarge.copy(fontFamily = Numerals, fontWeight = FontWeight.Bold,
         fontSize = 240.sp, lineHeight = 200.sp, letterSpacing = (-6).sp)
@@ -249,15 +266,30 @@ internal fun RestEndTakeover(
                 }
             }
             .graphicsLayer { translationY = size.height * leave.value }
-            // Nothing of the takeover is drawn outside its sheet: the old numeral, at full ink from the start, would
-            // otherwise sit over the uncovered workout while the sheet rises.
-            .drawWithContent { clipRect(top = sheetTop(size.height)) { this@drawWithContent.drawContent() } }
+            // Nothing of the takeover is drawn outside its rounded sheet while it rises.
+            .drawWithContent {
+                val c = cover.value.coerceIn(0f, 1f)
+                val rect = sheetRect(size.width, size.height)
+                val radius = 20.dp.toPx() * (1f - c)
+                if (radius > 0.5f) {
+                    clipPath.reset()
+                    clipPath.addRoundRect(androidx.compose.ui.geometry.RoundRect(rect, CornerRadius(radius)))
+                    clipPath(clipPath) { this@drawWithContent.drawContent() }
+                } else {
+                    clipRect(rect.left, rect.top, rect.right, rect.bottom) { this@drawWithContent.drawContent() }
+                }
+            }
             .drawBehind {
                 val c = cover.value.coerceIn(0f, 1f)
-                val top = sheetTop(size.height)
-                val radius = 24.dp.toPx() * (1f - c)
-                drawRoundRect(amber, topLeft = Offset(0f, top), size = Size(size.width, size.height - top + radius),
-                    cornerRadius = CornerRadius(radius))
+                val rect = sheetRect(size.width, size.height)
+                val radius = 20.dp.toPx() * (1f - c)
+                val fill = androidx.compose.ui.graphics.lerp(cardFill, amber, (c * 3f).coerceIn(0f, 1f))
+                drawRoundRect(
+                    fill,
+                    topLeft = Offset(rect.left, rect.top),
+                    size = Size(rect.width, rect.height),
+                    cornerRadius = CornerRadius(radius)
+                )
             }
     ) {
         // The hold, as a line under the status bar that drains away: it leaves on its own.
@@ -288,7 +320,8 @@ internal fun RestEndTakeover(
             val fade = Modifier.graphicsLayer { alpha = words.value }
             // One small label above the hero: "Up next" says it all when the exercise is done.
             val movingOn = nextSet == null && !shortPause && about?.nextExercise != null
-            if (!movingOn) Text(if (shortPause) "Pause over" else "Rest over", color = ink.copy(alpha = 0.7f),
+            if (!movingOn) Text(if (shortPause) "Pause over" else "Rest over",
+                color = ink.copy(alpha = TAKEOVER_LABEL_ALPHA),
                 style = MaterialTheme.typography.titleMedium, modifier = fade)
             val exercise = about?.exercise?.takeIf { it.isNotBlank() }
             when {
@@ -339,3 +372,5 @@ internal fun RestEndTakeover(
 }
 
 private const val HOLD_MS = 1_800
+/** Ink alpha for the "Rest over" / "Pause over" eyebrow on primaryContainer; holds >= 4.5:1 on both Light and Dark. */
+internal const val TAKEOVER_LABEL_ALPHA = 0.82f

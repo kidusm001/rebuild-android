@@ -209,7 +209,10 @@ internal fun AppSheet(
             ) {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     BottomSheetDefaults.DragHandle()
-                    content(::close)
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        LocalBottomInset provides null,
+                        LocalBottomReached provides false
+                    ) { content(::close) }
                 }
             }
         }

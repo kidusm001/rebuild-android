@@ -455,7 +455,7 @@ class RebuildAppTest {
         launch(repo)
         rule.onNodeWithText("History").performClick()
         rule.onNodeWithTag("history-workouts").performScrollToNode(hasText("Upper A"))
-        rule.onNodeWithText("Upper A").performClick()
+        rule.onNodeWithText("Upper A").clearOfChrome(rule).performClick()
         rule.onNodeWithText("Add workout note").performScrollTo().performClick()
         rule.onNodeWithTag("workout-note").performTextInput("Keep this history note")
         assertTrue(rule.onAllNodes(hasText("More")).fetchSemanticsNodes().isEmpty())
@@ -503,7 +503,7 @@ class RebuildAppTest {
         }
         rule.onNodeWithText("History").performClick()
         rule.onNodeWithTag("history-workouts").performScrollToNode(hasText("Upper A"))
-        rule.onNodeWithText("Upper A").performClick()
+        rule.onNodeWithText("Upper A").clearOfChrome(rule).performClick()
         rule.onNodeWithContentDescription("Options for Bench press").performScrollTo().performClick()
         rule.onNodeWithText("Add missed set").performClick()
         rule.onNodeWithTag("edit-kg").performTextInput("40")

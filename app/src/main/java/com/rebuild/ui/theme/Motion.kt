@@ -91,8 +91,16 @@ object Motion {
     // Springs.
     /** Drag lift and drop, reorder placement, predictive-back cancel: 85 % at 120 ms, 99 % at 235 ms, no overshoot. */
     fun <T> settle(): SpringSpec<T> = spring(dampingRatio = 1f, stiffness = 800f)
+    /** The pill-tab and nav-item press squish scale. */
+    const val PressScale = 0.96f
     /** The pill-tab press squish. */
     fun <T> press(): SpringSpec<T> = spring(stiffness = Spring.StiffnessMediumLow)
+    /** Nav pill scrub follow: responsive, lightly damped spring so the held highlight glides smoothly behind the finger. */
+    fun <T> scrubFollow(): SpringSpec<T> = spring(dampingRatio = 0.82f, stiffness = 950f)
+    /** Nav pill scrub release: snaps cleanly into the highlighted tab while preserving release velocity. */
+    fun <T> scrubSettle(): SpringSpec<T> = spring(dampingRatio = 0.78f, stiffness = 620f)
+    /** Nav pill hold/drag expand and settle-back size transition. */
+    fun <T> scrubLift(): SpringSpec<T> = spring(dampingRatio = 0.70f, stiffness = 1100f)
 
     // Distances.
     /** Lateral travel of the top or peer layer. */

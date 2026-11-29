@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.PaddingValues
@@ -259,8 +260,13 @@ internal class HeaderInset {
      * placed a body can't tell, so it lays out without the reach for that one frame (nothing differs at rest).
      */
     var column: LayoutCoordinates? = null
-    /** The page as last drawn, recorded so the glass can draw it blurred (see [recordsPageFor]). */
+    /** Top-strip recording (`width × topStripHeight`) for [HeaderGlass] to draw blurred at `(0, 0)`. */
     var page: GraphicsLayer? = null
+    /** Bottom-strip recording (`width × bottomStripHeight`) for [BottomGlass] to draw blurred at `(0, 0)`. */
+    var bottomPage: GraphicsLayer? = null
+    var topStripHeight by mutableIntStateOf(0)
+    var bottomStripTop by mutableIntStateOf(0)
+    var bottomStripHeight by mutableIntStateOf(0)
     /** Whether the body under the header has scrolled from its top; state, so the glass redraws when a body takes over. */
     var scrolled: () -> Boolean by mutableStateOf({ false })
 }
@@ -307,25 +313,122 @@ internal fun Modifier.padUnderHeader(under: UnderHeader): Modifier = layout { me
     layout(placeable.width, placeable.height + top) { placeable.place(0, top) }
 }
 
-/** A lazy list's padding plus the header's height when the list sits under it; read as the list measures. */
+/**
+ * How tall the floating bottom chrome strip is (navigation capsule plus any floating rest/alarm/stopwatch bar) for the
+ * layer currently on screen, evaluated lazily during layout so layers stay synchronized on the same frame without
+ * recomposing on IME or bar-reveal animations.
+ */
+@Stable
+internal class BottomInset(private val heightProvider: () -> Int = { 0 }) {
+    val height: Int get() = heightProvider()
+    /** 0..1 strength of the bottom glass feather for the active scrolling body (0 at bottom / short screen). */
+    var fadeFraction: () -> Float by mutableStateOf({ 0f })
+}
+
+internal val LocalBottomInset = staticCompositionLocalOf<BottomInset?> { null }
+/** True inside a pager that already extended itself beneath the bottom chrome so child lists pad without double-reaching. */
+internal val LocalBottomReached = staticCompositionLocalOf { false }
+/** False for off-screen pager pages so they don't overwrite [BottomInset.fadeFraction] for the visible page. */
+internal val LocalBottomPageActive = androidx.compose.runtime.compositionLocalOf { true }
+
+/** Whether this body reaches beneath the floating bottom chrome strip. */
+@Stable
+internal class UnderBottom(internal val inset: BottomInset?) {
+    val px: Int get() = inset?.height ?: 0
+}
+
+/** Publishes [fade] to [UnderBottom] while [active], resetting it to zero on unmount or deactivation so no stale state leaks. */
+@Composable
+internal fun BindBottomFade(underBottom: UnderBottom, active: Boolean, fade: () -> Float) {
+    val inset = underBottom.inset
+    androidx.compose.runtime.DisposableEffect(inset, active, fade) {
+        if (inset != null && active) inset.fadeFraction = fade
+        onDispose {
+            if (inset != null && inset.fadeFraction === fade) inset.fadeFraction = { 0f }
+        }
+    }
+}
+
+/** Continuous 0..1 feather strength for a [androidx.compose.foundation.ScrollState] over [BOTTOM_GLASS_FEATHER]. */
+@Composable
+internal fun rememberScrollBottomFade(scroll: androidx.compose.foundation.ScrollState): () -> Float {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val featherPx = with(density) { (if (density.fontScale > 1.3f) BOTTOM_GLASS_FEATHER_LARGE else BOTTOM_GLASS_FEATHER).roundToPx().toFloat() }
+    return remember(scroll, featherPx) {
+        { ((scroll.maxValue - scroll.value).toFloat() / featherPx).coerceIn(0f, 1f) }
+    }
+}
+
+/** Continuous 0..1 feather strength for a [androidx.compose.foundation.lazy.LazyListState] over [BOTTOM_GLASS_FEATHER]. */
+@Composable
+internal fun rememberLazyBottomFade(state: androidx.compose.foundation.lazy.LazyListState): () -> Float {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val featherPx = with(density) { (if (density.fontScale > 1.3f) BOTTOM_GLASS_FEATHER_LARGE else BOTTOM_GLASS_FEATHER).roundToPx().toFloat() }
+    return remember(state, featherPx) {
+        {
+            if (!state.canScrollForward) 0f
+            else {
+                val info = state.layoutInfo
+                val last = info.visibleItemsInfo.lastOrNull()
+                if (last != null && last.index == info.totalItemsCount - 1) {
+                    val overflow = (last.offset + last.size + info.afterContentPadding) - info.viewportEndOffset
+                    (overflow.toFloat() / featherPx).coerceIn(0f, 1f)
+                } else 1f
+            }
+        }
+    }
+}
+
+@Composable
+internal fun rememberUnderBottom(): UnderBottom {
+    val inset = LocalBottomInset.current
+    return remember(inset) { UnderBottom(inset) }
+}
+
+/** The body itself: extends down by the floating bottom chrome's height so rows glide behind the bottom glass. */
+internal fun Modifier.reachUnderBottom(under: UnderBottom): Modifier = layout { measurable, constraints ->
+    val down = under.px
+    val placeable = measurable.measure(
+        if (constraints.hasBoundedHeight) constraints.copy(
+            minHeight = constraints.minHeight + down,
+            maxHeight = constraints.maxHeight + down
+        ) else constraints
+    )
+    layout(placeable.width, (placeable.height - down).coerceAtLeast(0)) { placeable.place(0, 0) }
+}
+
+/** The body's content: ends above the floating bottom chrome at rest, by padding as tall as that strip now is. */
+internal fun Modifier.padUnderBottom(under: UnderBottom): Modifier = layout { measurable, constraints ->
+    val bottom = under.px
+    val placeable = measurable.measure(constraints.offset(vertical = -bottom))
+    layout(placeable.width, placeable.height + bottom) { placeable.place(0, 0) }
+}
+
+/** A lazy list's padding plus both the header's height (top) and the floating bottom chrome's height (bottom). */
 internal class UnderHeaderPadding(
     private val base: PaddingValues,
     private val under: UnderHeader,
-    private val density: Density
+    private val density: Density,
+    private val underBottom: UnderBottom? = null
 ) : PaddingValues by base {
     override fun calculateTopPadding(): Dp = base.calculateTopPadding() + with(density) { under.px.toDp() }
+    override fun calculateBottomPadding(): Dp = base.calculateBottomPadding() + with(density) { (underBottom?.px ?: 0).toDp() }
 }
 
 /**
- * Bringing something into view (a focused field, TalkBack's next row) counts the strip under the header as hidden,
- * so nothing is "shown" behind the glass.
+ * Bringing something into view (a focused field, TalkBack's next row) counts both the strip under the top header glass
+ * and the strip under the floating bottom chrome glass as hidden, so nothing stops hidden behind frosted glass.
  */
 @OptIn(ExperimentalFoundationApi::class)
-internal class UnderHeaderBringIntoView(private val under: UnderHeader) : BringIntoViewSpec {
+internal class UnderHeaderBringIntoView(
+    private val under: UnderHeader,
+    private val underBottom: UnderBottom? = null
+) : BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
-        val hidden = under.px.toFloat()
-        val leading = offset - hidden
-        val visible = containerSize - hidden
+        val topHidden = under.px.toFloat()
+        val bottomHidden = underBottom?.px?.toFloat() ?: 0f
+        val leading = offset - topHidden
+        val visible = (containerSize - topHidden - bottomHidden).coerceAtLeast(0f)
         val trailing = leading + size
         return when {
             leading >= 0f && trailing <= visible -> 0f
@@ -338,16 +441,17 @@ internal class UnderHeaderBringIntoView(private val under: UnderHeader) : BringI
 
 /**
  * The body's own scrolling uses [UnderHeaderBringIntoView]; everything inside it (fields, chip rows, dialogs opened
- * from it) gets back the spec from outside through [inside], so the strip under the header means nothing to them.
+ * from it) gets back the spec from outside through [inside], so the strips under the glass mean nothing to them.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ProvideUnderHeaderBringIntoView(
     under: UnderHeader,
+    underBottom: UnderBottom? = null,
     content: @Composable (inside: @Composable (@Composable () -> Unit) -> Unit) -> Unit
 ) {
     val outer = LocalBringIntoViewSpec.current
-    val spec = remember(under) { UnderHeaderBringIntoView(under) }
+    val spec = remember(under, underBottom) { UnderHeaderBringIntoView(under, underBottom) }
     val inside: @Composable (@Composable () -> Unit) -> Unit = remember(outer) {
         { child -> CompositionLocalProvider(LocalBringIntoViewSpec provides outer, content = child) }
     }
@@ -377,18 +481,158 @@ internal class InsideScope(
 }
 
 /**
- * Records the page as it draws into [HeaderInset.page], so the glass can draw a blurred copy of it. The page draws
- * itself from that same recording, so this costs no second pass over its content.
+ * Draws the page body directly to the screen and, only for whichever glass strip is actively blurring this frame,
+ * records just that narrow strip (~280–320 px tall) aligned at `(0, 0)` into [HeaderInset.page] / [HeaderInset.bottomPage].
+ * Neither [HeaderGlass] nor [BottomGlass] ever replays a full-screen layer or translates a `GraphicsLayer` to a large
+ * negative Y inside a `BlurEffect` `RenderNode`.
  */
-internal fun Modifier.recordsPageFor(inset: HeaderInset): Modifier = if (!glassBlurs) this else drawWithContent {
-    val layer = inset.page ?: return@drawWithContent drawContent()
-    // The body reaches up under the header, above this column's own top. A layer clips to its size on the GPU, so it
-    // is recorded from the header's top: rows passing under the glass stay in it, for the page and for the blur.
-    val up = inset.height.toFloat()
-    layer.record(size = IntSize(ceil(size.width).toInt(), ceil(size.height + up).toInt())) {
-        translate(top = up) { this@drawWithContent.drawContent() }
+internal fun Modifier.recordsPageFor(inset: HeaderInset, bottomInset: BottomInset? = null): Modifier =
+    if (!glassBlurs) this else drawWithContent {
+        drawContent()
+        val w = ceil(size.width).toInt()
+        if (w <= 0) return@drawWithContent
+        val up = inset.height.toFloat()
+        val topLayer = inset.page
+        val topH = inset.topStripHeight
+        if (topLayer != null && topH > 0 && inset.scrolled()) {
+            topLayer.record(size = IntSize(w, topH)) {
+                translate(top = up) { this@drawWithContent.drawContent() }
+            }
+        }
+        val bottomLayer = inset.bottomPage
+        val bottomH = inset.bottomStripHeight
+        if (bottomLayer != null && bottomH > 0 && bottomInset != null && bottomInset.fadeFraction() > 0.001f) {
+            val dy = up - inset.bottomStripTop.toFloat()
+            bottomLayer.record(size = IntSize(w, bottomH)) {
+                translate(top = dy) { this@drawWithContent.drawContent() }
+            }
+        }
     }
-    translate(top = -up) { drawLayer(layer) }
+
+/**
+ * Frosted bottom glass tokens: matches [HeaderGlass] identically (`0.91f` page veil and `2.dp` blur on Android 12+
+ * uniformly across the entire bottom chrome strip — including around and beneath the floating capsule — with a silky
+ * feathered top edge so scrolling content dissolves into the exact same glass as the top bar).
+ */
+internal const val BOTTOM_GLASS_ALPHA = HEADER_GLASS_ALPHA
+internal val BOTTOM_GLASS_BLUR = HEADER_GLASS_BLUR
+internal val BOTTOM_GLASS_FEATHER = 20.dp
+internal val BOTTOM_GLASS_FEATHER_LARGE = 28.dp
+
+/**
+ * Bottom mirror of [HeaderGlass]: lives inside [ScreenScaffold] as a direct sibling of the recorded body column and
+ * [HeaderGlass] (same RenderNode subtree), drawing its narrow bottom-strip recording at `(0, 0)` with real `2.dp`
+ * `BlurEffect` on Android 12+ and a compact feathered top edge ([BOTTOM_GLASS_FEATHER]).
+ */
+@Composable
+internal fun BottomGlass(
+    page: Color,
+    inset: HeaderInset,
+    fadeFraction: () -> Float,
+    alpha: () -> Float,
+    featherPx: () -> Int,
+    occludeModifier: Modifier,
+    modifier: Modifier = Modifier
+) {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val cachedBlur = remember(density) {
+        if (glassBlurs) {
+            val r = with(density) { BOTTOM_GLASS_BLUR.toPx() }
+            BlurEffect(r, r, TileMode.Clamp)
+        } else null
+    }
+    val maskCache = remember {
+        object {
+            var height = -1f
+            var feather = -1f
+            var strength = -1f
+            var brush: Brush? = null
+        }
+    }
+    // Full-height container including the top feather strip (placed at non-negative coordinates in ScreenScaffold). The
+    // occlusion sibling covers strictly the chrome region below the feather so touches and accessibility above the
+    // chrome stay untouched.
+    androidx.compose.foundation.layout.Box(modifier) {
+        androidx.compose.foundation.layout.Box(
+            Modifier
+                .matchParentSize()
+                .graphicsLayer {
+                    this.alpha = alpha()
+                    compositingStrategy = CompositingStrategy.Offscreen
+                }
+                .drawWithContent {
+                    drawContent()
+                    val strength = fadeFraction().coerceIn(0f, 1f)
+                    val fPx = featherPx().toFloat().coerceIn(0f, size.height)
+                    if (strength <= 0.001f) {
+                        if (fPx > 0f) {
+                            drawRect(Color.Black, topLeft = Offset.Zero, size = size.copy(height = fPx), blendMode = BlendMode.Clear)
+                        }
+                        return@drawWithContent
+                    }
+                    val brush = if (maskCache.brush != null &&
+                        maskCache.height == size.height &&
+                        maskCache.feather == fPx &&
+                        maskCache.strength == strength
+                    ) {
+                        maskCache.brush!!
+                    } else {
+                        val effectiveFeather = fPx * strength
+                        val startStop = if (size.height > 0f) ((fPx - effectiveFeather) / size.height).coerceIn(0f, 1f) else 0f
+                        val endStop = if (size.height > 0f) (fPx / size.height).coerceIn(startStop, 1f) else 0f
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            startStop to Color.Transparent,
+                            endStop to Color.Black,
+                            1f to Color.Black
+                        ).also {
+                            maskCache.height = size.height
+                            maskCache.feather = fPx
+                            maskCache.strength = strength
+                            maskCache.brush = it
+                        }
+                    }
+                    drawRect(brush, blendMode = BlendMode.DstIn)
+                }
+        ) {
+            androidx.compose.foundation.layout.Box(
+                Modifier
+                    .matchParentSize()
+                    .then(if (glassBlurs) Modifier.graphicsLayer {
+                        renderEffect = cachedBlur
+                        clip = true
+                    } else Modifier)
+                    .drawBehind {
+                        val strength = fadeFraction().coerceIn(0f, 1f)
+                        if (strength <= 0.001f) {
+                            drawRect(page)
+                            return@drawBehind
+                        }
+                        val recorded = inset.bottomPage
+                        if (glassBlurs && recorded != null && !recorded.isReleased &&
+                            recorded.size.width > 0 && recorded.size.height > 0) {
+                            drawRect(page)
+                            drawLayer(recorded)
+                        }
+                        val edgeAlpha = 1f - (1f - BOTTOM_GLASS_ALPHA) * strength
+                        drawRect(page.copy(alpha = edgeAlpha))
+                    }
+            )
+        }
+        Layout(
+            modifier = Modifier.matchParentSize(),
+            content = {
+                androidx.compose.foundation.layout.Box(occludeModifier)
+            }
+        ) { measurables, constraints ->
+            val top = featherPx().coerceIn(0, constraints.maxHeight)
+            val h = (constraints.maxHeight - top).coerceAtLeast(0)
+            val placeable = measurables[0].measure(Constraints.fixed(constraints.maxWidth, h))
+            layout(constraints.maxWidth, constraints.maxHeight) {
+                placeable.place(0, top)
+            }
+        }
+    }
 }
 
 /**
@@ -401,8 +645,19 @@ internal fun Modifier.recordsPageFor(inset: HeaderInset): Modifier = if (!glassB
 @Composable
 internal fun HeaderGlass(page: Color, inset: HeaderInset, large: Boolean, modifier: Modifier = Modifier) {
     val featherDp = if (large) HEADER_GLASS_FEATHER_LARGE else HEADER_GLASS_FEATHER
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val cachedBlur = remember(density) {
+        if (glassBlurs) {
+            val r = with(density) { HEADER_GLASS_BLUR.toPx() }
+            BlurEffect(r, r, TileMode.Clamp)
+        } else null
+    }
     androidx.compose.foundation.layout.Box(
         modifier
+            .semantics {
+                @Suppress("DEPRECATION")
+                this[SemanticsProperties.IsContainer] = true
+            }
             // As tall as the header plus the feather, while laying out as the header: the feather hangs below it.
             .layout { measurable, constraints ->
                 val feather = featherDp.roundToPx()
@@ -413,7 +668,7 @@ internal fun HeaderGlass(page: Color, inset: HeaderInset, large: Boolean, modifi
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithContent {
                 drawContent()
-                val edge = size.height - featherDp.toPx()
+                val edge = (size.height - featherDp.toPx()).coerceAtLeast(0f)
                 if (inset.scrolled()) {
                     // The header's box keeps the pane; over the feather it fades out.
                     drawRect(
@@ -431,13 +686,13 @@ internal fun HeaderGlass(page: Color, inset: HeaderInset, large: Boolean, modifi
             Modifier
                 .matchParentSize()
                 .then(if (glassBlurs) Modifier.graphicsLayer {
-                    val r = HEADER_GLASS_BLUR.toPx()
-                    renderEffect = BlurEffect(r, r, TileMode.Clamp)
+                    renderEffect = cachedBlur
                     clip = true
                 } else Modifier)
                 .drawBehind {
                     val recorded = inset.page
-                    if (glassBlurs && recorded != null && inset.scrolled()) {
+                    if (glassBlurs && recorded != null && !recorded.isReleased &&
+                        recorded.size.width > 0 && recorded.size.height > 0 && inset.scrolled()) {
                         drawRect(page)
                         // The recording starts at the header's top (see recordsPageFor), where this pane starts too.
                         drawLayer(recorded)
@@ -449,9 +704,25 @@ internal fun HeaderGlass(page: Color, inset: HeaderInset, large: Boolean, modifi
 }
 
 /**
- * The header as one layer over the page: taps on its empty space stay with it, never reaching a row scrolled beneath,
- * and as a semantics node of its own it covers those rows for TalkBack and other accessibility services too.
+ * The header as one layer over the page: taps on its empty space stay with it, never reaching a row scrolled beneath.
+ * (Its child [HeaderGlass] marks itself an accessibility container so rows scrolled beneath are occluded for TalkBack
+ * and accessibility checks without merging the header's own Back and Action controls.)
  */
 internal val CoversThePageBeneath: Modifier = Modifier
     .semantics { isTraversalGroup = true }
+    .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } }
+
+/**
+ * Leaf glass pane that blocks both pointer hits and accessibility visibility for rows scrolled beneath it.
+ * Marking `IsContainer = true` (without `mergeDescendants`) sets `isImportantForAccessibility` in Compose's
+ * uncovered-semantics pass so the pane subtracts its full bounds from `unoccupiedRegion` — hiding covered rows and
+ * aligning the scrolling body's accessible viewport edge with the glass — while keeping `isScreenReaderFocusable`
+ * false so TalkBack and ATF never treat the decorative glass pane as a focusable control.
+ */
+internal val OccludesThePageBeneath: Modifier = Modifier
+    .semantics {
+        isTraversalGroup = true
+        @Suppress("DEPRECATION")
+        this[SemanticsProperties.IsContainer] = true
+    }
     .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } }

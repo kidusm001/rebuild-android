@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +18,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -53,6 +56,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.rebuild.R
 import com.rebuild.domain.Action
 import com.rebuild.domain.AppState
@@ -366,23 +370,52 @@ private fun shownSeconds(watch: Stopwatch, reading: StopwatchTime): Long? = when
 }
 
 @Composable
-private fun StopwatchTimeText(env: AppEnv, watch: Stopwatch, large: Boolean, modifier: Modifier = Modifier) {
+private fun StopwatchTimeText(
+    env: AppEnv,
+    watch: Stopwatch,
+    large: Boolean,
+    modifier: Modifier = Modifier,
+    instrument: Boolean = false
+) {
     val seconds = shownSeconds(watch, rememberStopwatchReading(env, watch))
     val status = when {
         watch.running -> "timing"
         watch.stopped -> "stopped"
         else -> "paused"
     }
-    val style = if (large) MaterialTheme.typography.displaySmall else MaterialTheme.typography.titleMedium
-    Text(
-        seconds?.let { formatDuration(it) } ?: "Checking time…",
-        style = (if (seconds == null) MaterialTheme.typography.bodyLarge else style).copy(fontFeatureSettings = "tnum"),
-        fontWeight = if (large) FontWeight.Normal else FontWeight.SemiBold,
-        modifier = modifier.testTag("stopwatch-time").clearAndSetSemantics {
-            contentDescription = if (seconds == null) "Stopwatch time is being checked"
-            else "Stopwatch ${spokenDuration(seconds)}, $status"
-        }
-    )
+    val style = when {
+        large -> MaterialTheme.typography.displaySmall
+        instrument -> MaterialTheme.typography.titleLarge.copy(
+            fontFamily = com.rebuild.ui.theme.Numerals,
+            fontWeight = FontWeight.Bold
+        )
+        else -> MaterialTheme.typography.titleMedium
+    }
+    val display = seconds?.let { formatDuration(it) } ?: "Checking time…"
+    val resolvedStyle = (if (seconds == null) MaterialTheme.typography.bodyLarge else style).copy(fontFeatureSettings = "tnum")
+    val resolvedWeight = if (large) FontWeight.Normal else if (instrument) FontWeight.Bold else FontWeight.SemiBold
+    val semanticMod = modifier.testTag("stopwatch-time").clearAndSetSemantics {
+        contentDescription = if (seconds == null) "Stopwatch time is being checked"
+        else "Stopwatch ${spokenDuration(seconds)}, $status"
+    }
+    if (instrument) {
+        FitText(
+            text = display,
+            style = resolvedStyle,
+            fontWeight = resolvedWeight,
+            minScale = 0.5f,
+            modifier = semanticMod.fillMaxWidth()
+        )
+    } else {
+        Text(
+            display,
+            style = resolvedStyle,
+            fontWeight = resolvedWeight,
+            maxLines = 1,
+            softWrap = false,
+            modifier = semanticMod
+        )
+    }
 }
 
 private enum class WatchPhase { NONE, RUNNING, PAUSED, REVIEW }
@@ -921,42 +954,78 @@ internal fun StopwatchStrip(workout: Workout, watch: Stopwatch, onGo: () -> Unit
 }
 
 /**
- * The stopwatch away from the workout screen: what it times, its time, Pause or Resume, and the way back. It is
- * stacked with the rest bar, above any navigation.
+ * The stopwatch away from the workout screen: what it times, its time, Pause or Resume, and the way back. Uses the
+ * exact same `20 dp` floating instrument card, pill fill, and numeral typography as [RestBar].
  */
 @Composable
-internal fun StopwatchBar(env: AppEnv, watch: Stopwatch, onOpen: (() -> Unit)?) {
+internal fun StopwatchBar(
+    env: AppEnv,
+    watch: Stopwatch,
+    onOpen: (() -> Unit)?,
+    aboveNavBar: Boolean = false,
+    floatingOverPage: Boolean = aboveNavBar
+) {
+    val colors = MaterialTheme.colorScheme
     val name = env.state.workouts.find { it.id == watch.workoutId }?.exercises
         ?.find { it.id == watch.exerciseId }?.exercise?.name ?: "Stopwatch"
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest, modifier = Modifier.testTag("stopwatch-bar")) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 16.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
+    FloatingBarSlot(aboveNavBar = aboveNavBar) {
+        Surface(
+            color = floatingCardFill(),
+            contentColor = colors.onSurface,
+            shape = MaterialTheme.shapes.medium,
+            shadowElevation = floatingCardElevation(floatingOverPage),
+            modifier = Modifier.fillMaxWidth().testTag("stopwatch-bar")
         ) {
-            Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
-                Text(name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (watch.running) {
-                    StopwatchTimeText(env, watch, large = false)
-                } else {
-                    Text("Stopwatch ${stopwatchStatus(watch)}", style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.testTag("stopwatch-time"))
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 60.dp)
+                    .padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
+                    Text(
+                        name,
+                        style = instrumentEyebrowStyle(),
+                        color = accentText(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (watch.running) {
+                        StopwatchTimeText(env, watch, large = false, instrument = true,
+                            modifier = Modifier.padding(top = 2.dp))
+                    } else {
+                        Text(
+                            "Stopwatch ${stopwatchStatus(watch)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp).testTag("stopwatch-time")
+                        )
+                    }
                 }
-            }
-            when {
-                watch.running -> IconButton(
-                    onClick = { env.runner.run(Action.PauseStopwatch(watch.id, watch.step, env.monotonic())) },
-                    enabled = !env.runner.looksBusy(),
-                    modifier = Modifier.testTag("bar-pause-stopwatch")
-                ) { RebuildIcon(R.drawable.ic_pause, contentDescription = "Pause stopwatch") }
-                !watch.stopped -> IconButton(
-                    onClick = { env.runner.run(Action.ResumeStopwatch(watch.id, watch.step, env.monotonic())) },
-                    enabled = !env.runner.looksBusy(),
-                    modifier = Modifier.testTag("bar-resume-stopwatch")
-                ) { RebuildIcon(R.drawable.ic_play, contentDescription = "Resume stopwatch") }
-            }
-            if (onOpen != null) {
-                SecondaryButton(onClick = onOpen, modifier = Modifier.heightIn(min = 48.dp).testTag("bar-open-workout")) {
-                    Text("Open")
+                when {
+                    watch.running -> IconButton(
+                        onClick = { env.runner.run(Action.PauseStopwatch(watch.id, watch.step, env.monotonic())) },
+                        enabled = !env.runner.looksBusy(),
+                        modifier = Modifier.size(48.dp).testTag("bar-pause-stopwatch")
+                    ) { RebuildIcon(R.drawable.ic_pause, contentDescription = "Pause stopwatch") }
+                    !watch.stopped -> IconButton(
+                        onClick = { env.runner.run(Action.ResumeStopwatch(watch.id, watch.step, env.monotonic())) },
+                        enabled = !env.runner.looksBusy(),
+                        modifier = Modifier.size(48.dp).testTag("bar-resume-stopwatch")
+                    ) { RebuildIcon(R.drawable.ic_play, contentDescription = "Resume stopwatch") }
+                }
+                if (onOpen != null) {
+                    FilledTonalButton(
+                        onClick = onOpen,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = floatingCardPillFill(),
+                            contentColor = colors.onSurface
+                        ),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("bar-open-workout")
+                    ) { Text("Open", maxLines = 1, softWrap = false) }
                 }
             }
         }

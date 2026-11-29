@@ -1,0 +1,523 @@
+package com.rebuild.ui
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import com.rebuild.data.MemoryPersistence
+import com.rebuild.data.RebuildRepository
+import com.rebuild.domain.Phase
+import com.rebuild.domain.RestTimer
+import com.rebuild.ui.theme.RebuildTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * The floating bottom bar, compact rail, and floating timer/alarm bars stay compact, keep 48 dp touch targets on every
+ * control, fit every label and countdown on one line at 200% text on a narrow 360 dp phone, react to runtime font-scale
+ * updates, handle short split-screen rail heights, and mirror cleanly in RTL.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class NavBarTest {
+    @get:Rule val compose = createComposeRule()
+
+    private fun layoutOf(label: String): TextLayoutResult {
+        val results = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(label, useUnmergedTree = true).fetchSemanticsNode().config
+            .getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(results)
+        return results.single()
+    }
+
+    private fun testEnv(now: Long = 1_700_000_000_000L, platformStatus: PlatformStatus = PlatformStatus()): AppEnv {
+        val repo = runBlocking {
+            RebuildRepository.fromPersistence(MemoryPersistence()) { now }.also {
+                it.execute(com.rebuild.domain.Action.SelectPhase(Phase.BASELINE))
+            }
+        }
+        val platform = object : PlatformActions {
+            override val status = MutableStateFlow(platformStatus)
+            override fun requestNotifications() = Unit
+            override fun requestExactAlarms() = Unit
+            override fun openBatterySettings() = Unit
+            override fun exportBackup() = Unit
+            override fun shareBackup() = Unit
+            override fun chooseRestore() = Unit
+            override val restAlert = MutableStateFlow(RestAlert())
+            override fun setRestAlert(alert: RestAlert) = Unit
+            override val tips = MutableStateFlow(TipsState(enabled = false))
+            override fun dismissTip(tip: Tip) = Unit
+            override fun setTipsEnabled(enabled: Boolean) = Unit
+            override fun resetTips() = Unit
+            override fun previewRestAlert() = Unit
+            override fun stopRestAlarm() = Unit
+            override val alarmRingingSince = MutableStateFlow<Long?>(null)
+            override fun announceRestEnd(timerId: String, shortPause: Boolean) = Unit
+        }
+        return AppEnv(repo.state.value, platformStatus, platform, ActionRunner(repo), clock = { now },
+            monotonic = { com.rebuild.domain.Monotonic(1, "boot", 0L) })
+    }
+
+    @Test
+    fun bottomBarIsCompactAndEveryTabKeeps48dpTouchTargetOn360dpPhone() {
+        compose.setContent {
+            RebuildTheme {
+                Box(Modifier.width(360.dp)) {
+                    var selected by remember { mutableStateOf(Tab.HOME) }
+                    RebuildNavBar(selected = selected, onSelect = { selected = it })
+                }
+            }
+        }
+        val density = compose.density.density
+        val capsule = compose.onNodeWithTag("bottom-nav").fetchSemanticsNode().boundsInRoot
+        val capsuleDp = capsule.height / density
+        assertTrue("Floating capsule should be compact (< 64 dp), was $capsuleDp dp", capsuleDp < 64f)
+        assertTrue("Floating capsule must still hold 48 dp targets, was $capsuleDp dp", capsuleDp >= 48f)
+
+        Tab.entries.forEach { tab ->
+            val node = compose.onNodeWithTag("nav-tab-${tab.route}").fetchSemanticsNode()
+            assertEquals(Role.Tab, node.config.getOrNull(SemanticsProperties.Role))
+            val touchW = node.touchBoundsInRoot.width / density
+            val touchH = node.touchBoundsInRoot.height / density
+            assertTrue("${tab.label} width $touchW dp < 48 dp", touchW >= 47.5f)
+            assertTrue("${tab.label} height $touchH dp < 48 dp", touchH >= 47.5f)
+        }
+
+        compose.onNodeWithTag("nav-tab-${Tab.HOME.route}").assertIsSelected()
+        compose.onNodeWithText("Plan").performClick()
+        compose.onNodeWithTag("nav-tab-${Tab.PLAN.route}").assertIsSelected()
+        compose.onNodeWithTag("nav-tab-${Tab.HOME.route}").assertIsNotSelected()
+    }
+
+    @Test
+    fun atDoubleTextOn360dpPhoneEveryNavLabelFitsOnOneLineAndMatchesSize() {
+        compose.setContent {
+            val base = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(base.density, 2f)) {
+                RebuildTheme(darkTheme = true) {
+                    Box(Modifier.width(360.dp)) {
+                        RebuildNavBar(selected = Tab.HISTORY, onSelect = {})
+                    }
+                }
+            }
+        }
+        val sizes = Tab.entries.map { tab ->
+            val layout = layoutOf(tab.label)
+            assertEquals("${tab.label} stays on one line", 1, layout.lineCount)
+            val ink = layout.multiParagraph.intrinsics.maxIntrinsicWidth
+            assertTrue("${tab.label} fits across ($ink > ${layout.size.width})", ink <= layout.size.width + 1f)
+            assertTrue("${tab.label} fits vertically", layout.getLineBottom(0) <= layout.size.height + 0.5f)
+            assertFalse("${tab.label} not clipped vertically", layout.didOverflowHeight)
+            layout.layoutInput.style.fontSize.value
+        }
+        assertEquals("all four labels step down together", 1, sizes.toSet().size)
+    }
+
+    @Test
+    fun runtimeFontScaleChangeRecomputesFittedTabStyle() {
+        val scale = mutableFloatStateOf(1f)
+        compose.setContent {
+            val base = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(base.density, scale.floatValue)) {
+                RebuildTheme {
+                    Box(Modifier.width(360.dp)) {
+                        RebuildNavBar(selected = Tab.HOME, onSelect = {})
+                    }
+                }
+            }
+        }
+        val normalSp = layoutOf("History").layoutInput.style.fontSize.value
+        scale.floatValue = 2f
+        compose.waitForIdle()
+        val largeLayout = layoutOf("History")
+        assertEquals("History stays on one line after runtime font scale change", 1, largeLayout.lineCount)
+        assertTrue("History fits across after runtime change",
+            largeLayout.multiParagraph.intrinsics.maxIntrinsicWidth <= largeLayout.size.width + 1f)
+        assertTrue("Font size stepped down for 2x scale", largeLayout.layoutInput.style.fontSize.value < normalSp)
+    }
+
+    @Test
+    fun bottomBarMirrorsInRtl() {
+        compose.setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                RebuildTheme {
+                    Box(Modifier.width(411.dp)) {
+                        RebuildNavBar(selected = Tab.HOME, onSelect = {})
+                    }
+                }
+            }
+        }
+        val today = compose.onNodeWithTag("nav-tab-${Tab.HOME.route}").fetchSemanticsNode().boundsInRoot
+        val more = compose.onNodeWithTag("nav-tab-${Tab.MORE.route}").fetchSemanticsNode().boundsInRoot
+        assertTrue("Today sits on the right in RTL (${today.left} vs ${more.right})", today.left >= more.right - 1f)
+    }
+
+    @Test
+    fun compactRailKeeps48dpTargetsAndFitsDoubleTextAndShortHeight() {
+        compose.setContent {
+            val base = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(base.density, 2f)) {
+                RebuildTheme(darkTheme = true) {
+                    // Ultra-short split-screen height (< 268 dp) verifies scroll fallback without squeezing targets.
+                    Box(Modifier.height(220.dp)) {
+                        RebuildNavRail(selected = Tab.PLAN, onSelect = {})
+                    }
+                }
+            }
+        }
+        val density = compose.density.density
+        val rail = compose.onNodeWithTag("nav-rail").fetchSemanticsNode().boundsInRoot
+        assertTrue("Compact rail should be under 80 dp wide, was ${rail.width / density} dp", rail.width / density < 80f)
+        Tab.entries.forEach { tab ->
+            val node = compose.onNodeWithTag("nav-tab-${tab.route}").fetchSemanticsNode()
+            assertTrue("${tab.label} rail natural height >= 48 dp (${node.size.height / density})",
+                node.size.height / density >= 47.5f)
+            assertTrue("${tab.label} rail width >= 48 dp (${node.size.width / density})",
+                node.size.width / density >= 47.5f)
+            val layout = layoutOf(tab.label)
+            assertEquals("${tab.label} rail label on one line", 1, layout.lineCount)
+            assertTrue("${tab.label} rail label fits across", layout.multiParagraph.intrinsics.maxIntrinsicWidth <= layout.size.width + 1f)
+        }
+    }
+
+    @Test
+    fun floatingRestBarCountdownNeverClipsAt200PercentTextOn360dpPhone() {
+        val now = 1_700_000_000_000L
+        val env = testEnv(now, PlatformStatus(notificationsAllowed = false))
+        val timer = RestTimer("t1", "w1", "e1", now + 600_000L) // 10:00 (widest typical countdown)
+        compose.setContent {
+            val base = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(base.density, 2f)) {
+                RebuildTheme(darkTheme = true) {
+                    Box(Modifier.width(360.dp)) {
+                        RestBar(env, timer, aboveNavBar = true)
+                    }
+                }
+            }
+        }
+        val layout = layoutOf("Rest 10:00")
+        assertEquals("Countdown stays on one line", 1, layout.lineCount)
+        assertTrue("Countdown never clips horizontally (${layout.multiParagraph.intrinsics.maxIntrinsicWidth} vs ${layout.size.width})",
+            layout.multiParagraph.intrinsics.maxIntrinsicWidth <= layout.size.width + 1f)
+        assertFalse("Countdown never clips vertically", layout.didOverflowHeight)
+        // Alert limitations stay visually rendered and spoken even at 200% font scale.
+        compose.onNodeWithContentDescription("Rest 10:00, alerts off", useUnmergedTree = true).assertExists()
+        val limitationBounds = compose.onNodeWithTag("rest-limitation", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue("Alert limitation caption has visible width", limitationBounds.width > 0f)
+        assertTrue("Alert limitation caption has visible height", limitationBounds.height > 0f)
+        assertNonOverlappingTargets("Add 30 seconds", "Skip rest", "Rest options")
+    }
+
+    @Test
+    fun floatingRestAlarmBarFitsAt200PercentTextOn360dpPhone() {
+        val now = 1_700_000_000_000L
+        compose.setContent {
+            val base = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(base.density, 2f)) {
+                RebuildTheme(darkTheme = true) {
+                    Box(Modifier.width(360.dp)) {
+                        RestAlarmBar(since = now - 299_000L, clock = { now }, onStop = {}, aboveNavBar = true)
+                    }
+                }
+            }
+        }
+        val layout = layoutOf("Rest over +4:59")
+        assertEquals("Alarm overtime stays on one line", 1, layout.lineCount)
+        assertTrue("Alarm overtime never clips horizontally (${layout.multiParagraph.intrinsics.maxIntrinsicWidth} vs ${layout.size.width})",
+            layout.multiParagraph.intrinsics.maxIntrinsicWidth <= layout.size.width + 1f)
+        assertFalse("Alarm overtime never clips vertically", layout.didOverflowHeight)
+        assertNonOverlappingTargets("Stop alarm")
+    }
+
+    @Test
+    fun floatingSkippedRestBarAndStopwatchBarMeetTargetsAndFitAt200PercentTextOn360dpPhone() {
+        val now = 1_700_000_000_000L
+        val env = testEnv(now)
+        val timer = RestTimer("t1", "w1", "e1", now + 60_000L, shortPause = true)
+        val watch = com.rebuild.domain.Stopwatch(
+            id = "sw1",
+            workoutId = "w1",
+            exerciseId = "e1",
+            elapsedMs = 45_000L,
+            runningSince = 0L,
+            boot = 1,
+            session = "s1",
+            stopped = false,
+            needsConfirmation = false,
+            startedAt = now - 45_000L,
+            step = 1
+        )
+        compose.setContent {
+            val base = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(base.density, 2f)) {
+                RebuildTheme(darkTheme = true) {
+                    androidx.compose.foundation.layout.Column(Modifier.width(360.dp)) {
+                        SkippedRestBar(env, timer, aboveNavBar = true)
+                        StopwatchBar(env, watch, onOpen = {}, aboveNavBar = false)
+                    }
+                }
+            }
+        }
+        val layout = layoutOf("Pause skipped")
+        assertEquals("Skipped label stays on one line", 1, layout.lineCount)
+        assertTrue("Skipped label never clips horizontally (${layout.multiParagraph.intrinsics.maxIntrinsicWidth} vs ${layout.size.width})",
+            layout.multiParagraph.intrinsics.maxIntrinsicWidth <= layout.size.width + 1f)
+        assertNonOverlappingTargets("Undo skip, bring the pause back", "Dismiss")
+        val density = compose.density.density
+        val pause = compose.onNodeWithTag("bar-pause-stopwatch").fetchSemanticsNode().boundsInRoot
+        val open = compose.onNodeWithTag("bar-open-workout").fetchSemanticsNode().boundsInRoot
+        assertTrue("Pause stopwatch height >= 48 dp (${pause.height / density})", pause.height / density >= 47.5f)
+        assertTrue("Pause stopwatch width >= 48 dp (${pause.width / density})", pause.width / density >= 47.5f)
+        assertTrue("Open height >= 48 dp (${open.height / density})", open.height / density >= 47.5f)
+        assertTrue("Pause and Open never overlap (${pause.right} vs ${open.left})", pause.right <= open.left + 1f)
+    }
+
+    private fun assertNonOverlappingTargets(vararg descriptions: String) {
+        val density = compose.density.density
+        val boxes = descriptions.map { desc ->
+            desc to compose.onNodeWithContentDescription(desc).fetchSemanticsNode().boundsInRoot
+        }
+        boxes.forEach { (desc, box) ->
+            assertTrue("$desc height >= 48 dp (${box.height / density})", box.height / density >= 47.5f)
+            assertTrue("$desc width >= 48 dp (${box.width / density})", box.width / density >= 47.5f)
+        }
+        boxes.zipWithNext().forEach { (a, b) ->
+            assertTrue("${a.first} overlaps ${b.first} (${a.second.right} vs ${b.second.left})",
+                a.second.right <= b.second.left + 1f)
+        }
+    }
+
+    @Test
+    fun restOptionsModalExposesStepButtonsSetTimeAndAlertsAt48dp() {
+        val now = 1_700_000_000_000L
+        val env = testEnv(now)
+        val timer = RestTimer("t1", "w1", "e1", now + 90_000L)
+        compose.setContent {
+            RebuildTheme {
+                Box(Modifier.width(400.dp)) {
+                    RestBar(env, timer, aboveNavBar = true)
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("Rest options").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Rest options").assertExists()
+        compose.onNodeWithText("−30 s").assertExists()
+        compose.onNodeWithText("Set time").assertExists()
+        compose.onNodeWithText("Rest alerts on time").assertExists()
+        val density = compose.density.density
+        listOf("rest-options-minus-30", "rest-options-plus-30").forEach { tag ->
+            val box = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+            assertTrue("$tag height >= 48 dp (${box.height / density})", box.height / density >= 47.5f)
+        }
+        val setTimeBox = compose.onNodeWithText("Set time").fetchSemanticsNode().boundsInRoot
+        assertTrue("Set time row height >= 48 dp (${setTimeBox.height / density})", setTimeBox.height / density >= 47.5f)
+    }
+
+    @Test
+    fun draggingHighlightAcrossNavBarCommitsOnlyReleasedTab() {
+        val selectedEvents = mutableListOf<Tab>()
+        compose.setContent {
+            RebuildTheme {
+                Box(Modifier.width(400.dp)) {
+                    var selected by remember { mutableStateOf(Tab.HOME) }
+                    RebuildNavBar(selected = selected, onSelect = {
+                        selectedEvents += it
+                        selected = it
+                    })
+                }
+            }
+        }
+        compose.onNodeWithTag("bottom-nav").performTouchInput {
+            val y = centerY
+            down(Offset(width * 0.125f, y))
+            advanceEventTime(160)
+            // Scrub across History and Plan all the way to More.
+            moveTo(Offset(width * 0.375f, y), delayMillis = 40)
+            moveTo(Offset(width * 0.625f, y), delayMillis = 40)
+            moveTo(Offset(width * 0.875f, y), delayMillis = 40)
+            up()
+        }
+        compose.waitForIdle()
+        assertEquals("Only the final highlighted tab commits on release", listOf(Tab.MORE), selectedEvents)
+        compose.onNodeWithTag("nav-tab-${Tab.MORE.route}").assertIsSelected()
+    }
+
+    @Test
+    fun draggingVerticallyOffNavBarCancelsSelection() {
+        val selectedEvents = mutableListOf<Tab>()
+        compose.setContent {
+            RebuildTheme {
+                Box(Modifier.width(400.dp)) {
+                    var selected by remember { mutableStateOf(Tab.HOME) }
+                    RebuildNavBar(selected = selected, onSelect = {
+                        selectedEvents += it
+                        selected = it
+                    })
+                }
+            }
+        }
+        compose.onNodeWithTag("bottom-nav").performTouchInput {
+            val y = centerY
+            down(Offset(width * 0.125f, y))
+            moveTo(Offset(width * 0.625f, y), delayMillis = 50)
+            // Drag far upward off-axis (> 88 dp) before lifting: cancels back to Today.
+            moveTo(Offset(width * 0.625f, y - 140.dp.toPx()), delayMillis = 50)
+            up()
+        }
+        compose.waitForIdle()
+        assertTrue("Cancelling off-axis never commits another tab", selectedEvents.isEmpty())
+        compose.onNodeWithTag("nav-tab-${Tab.HOME.route}").assertIsSelected()
+    }
+
+    @Test
+    fun draggingHighlightInRtlMirrorsDirection() {
+        val selectedEvents = mutableListOf<Tab>()
+        compose.setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                RebuildTheme {
+                    Box(Modifier.width(400.dp)) {
+                        var selected by remember { mutableStateOf(Tab.HOME) }
+                        RebuildNavBar(selected = selected, onSelect = {
+                            selectedEvents += it
+                            selected = it
+                        })
+                    }
+                }
+            }
+        }
+        compose.onNodeWithTag("bottom-nav").performTouchInput {
+            val y = centerY
+            // In RTL, Today sits on the far right (0.875); dragging left to 0.375 lands on Plan (index 2).
+            down(Offset(width * 0.875f, y))
+            moveTo(Offset(width * 0.375f, y), delayMillis = 80)
+            up()
+        }
+        compose.waitForIdle()
+        assertEquals("RTL leftward drag from Today lands on Plan", listOf(Tab.PLAN), selectedEvents)
+        compose.onNodeWithTag("nav-tab-${Tab.PLAN.route}").assertIsSelected()
+    }
+
+    @Test
+    fun draggingHighlightRespectsInertAndCancelsOnPointerCancel() {
+        val selectedEvents = mutableListOf<Tab>()
+        var inert by mutableStateOf(true)
+        compose.setContent {
+            RebuildTheme {
+                Box(Modifier.width(400.dp).then(if (inert) INERT else Modifier)) {
+                    var selected by remember { mutableStateOf(Tab.HOME) }
+                    RebuildNavBar(selected = selected, onSelect = {
+                        selectedEvents += it
+                        selected = it
+                    })
+                }
+            }
+        }
+        // While INERT covers the nav bar (transitions / predictive back), dragging must not scrub or commit.
+        compose.onNodeWithTag("bottom-nav", useUnmergedTree = true).performTouchInput {
+            val y = centerY
+            down(Offset(width * 0.125f, y))
+            moveTo(Offset(width * 0.875f, y), delayMillis = 60)
+            up()
+        }
+        compose.waitForIdle()
+        assertTrue("INERT must block nav bar scrubbing", selectedEvents.isEmpty())
+
+        // With INERT cleared, a system cancel mid-scrub must cancel back to Today instead of committing.
+        inert = false
+        compose.waitForIdle()
+        compose.onNodeWithTag("bottom-nav").performTouchInput {
+            val y = centerY
+            down(Offset(width * 0.125f, y))
+            moveTo(Offset(width * 0.875f, y), delayMillis = 60)
+            cancel()
+        }
+        compose.waitForIdle()
+        assertTrue("Pointer cancel mid-scrub must never commit another tab", selectedEvents.isEmpty())
+        compose.onNodeWithTag("nav-tab-${Tab.HOME.route}").assertIsSelected()
+    }
+
+    @Test
+    fun fourDigitRestCountdownNeverClipsAt130PercentTextOn360dpPhone() {
+        val now = 1_700_000_000_000L
+        val env = testEnv(now)
+        val timer = RestTimer("t1", "w1", "e1", now + 600_000L) // 10:00 in two-line portrait mode (1.3f <= 1.3f)
+        compose.setContent {
+            val base = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(base.density, 1.3f)) {
+                RebuildTheme {
+                    Box(Modifier.width(360.dp)) {
+                        RestBar(env, timer, aboveNavBar = true)
+                    }
+                }
+            }
+        }
+        val layout = layoutOf("10:00")
+        assertEquals("4-digit countdown stays on one line", 1, layout.lineCount)
+        assertTrue("4-digit countdown never clips horizontally (${layout.multiParagraph.intrinsics.maxIntrinsicWidth} vs ${layout.size.width})",
+            layout.multiParagraph.intrinsics.maxIntrinsicWidth <= layout.size.width + 1f)
+        assertNonOverlappingTargets("Add 30 seconds", "Skip rest", "Rest options")
+    }
+
+    @Test
+    fun navHighlightPillIsCompactAtRestExpandsWhileDraggingAndShrinksOnTargetTab() {
+        val rowW = 360f
+        val rowH = 50f
+        val slotW = rowW / 4f
+        val rest0 = computeNavPillRect(
+            rowWidth = rowW, rowHeight = rowH, count = 4, visualSlot = 0f,
+            expand = 0f, stretch = 0f, restVerticalInsetPx = 3f, dragVerticalBloomPx = 6f, capsuleInsetPx = 4f
+        )
+        val dragged = computeNavPillRect(
+            rowWidth = rowW, rowHeight = rowH, count = 4, visualSlot = 1.4f,
+            expand = 1f, stretch = 0.04f, restVerticalInsetPx = 3f, dragVerticalBloomPx = 6f, capsuleInsetPx = 4f
+        )
+        val settled2 = computeNavPillRect(
+            rowWidth = rowW, rowHeight = rowH, count = 4, visualSlot = 2f,
+            expand = 0f, stretch = 0f, restVerticalInsetPx = 3f, dragVerticalBloomPx = 6f, capsuleInsetPx = 4f
+        )
+        assertTrue("Resting pill is narrower than a full slot (${rest0.width} vs $slotW)", rest0.width < slotW * 0.9f)
+        assertTrue("Resting pill is shorter than the inner row (${rest0.height} vs $rowH)", rest0.height < rowH)
+        assertTrue("Resting pill stays inside row horizontal bounds", rest0.left >= 0f && rest0.left + rest0.width <= rowW)
+        assertTrue("Dragged pill grows noticeably wider (${dragged.width} vs ${rest0.width})", dragged.width > rest0.width * 1.25f)
+        assertTrue("Dragged pill grows noticeably taller (${dragged.height} vs ${rest0.height})", dragged.height > rest0.height * 1.25f)
+        assertEquals("Settled pill on another tab returns to resting width", rest0.width, settled2.width, 0.01f)
+        assertEquals("Settled pill on another tab returns to resting height", rest0.height, settled2.height, 0.01f)
+        assertTrue("Settled pill moved to the target slot", settled2.left > rest0.left + slotW)
+    }
+}

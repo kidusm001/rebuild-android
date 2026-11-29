@@ -7,6 +7,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
@@ -119,6 +120,7 @@ class SwitchExerciseUiTest {
         compose.waitForIdle()
         compose.onNodeWithTag("switch-save-to-plan").performScrollTo().performClick()
         compose.onNodeWithTag("switch-option-lateral-db").performScrollTo().performClick()
+        compose.waitUntil(5_000) { repo.state.value.activeWorkout!!.exercises[2].exercise.id == "lateral-db" }
         compose.waitForIdle()
         val updatedToday = repo.state.value.activeWorkout!!.exercises[2]
         assertEquals("lateral-db", updatedToday.exercise.id)
@@ -188,7 +190,7 @@ class SwitchExerciseUiTest {
         }
         compose.setContent { RebuildApp(repo, platform, clock = { now }) }
         tap("Plan")
-        compose.onNodeWithTag("plan-slot-push-lateral").performScrollTo().performClick()
+        scrollClearAndTap("plan-slot-push-lateral")
         compose.waitForIdle()
         compose.onNodeWithText("Side delts").assertIsDisplayed()
         compose.onNodeWithText("Same movement").assertIsDisplayed()
@@ -267,7 +269,7 @@ class SwitchExerciseUiTest {
         }
         compose.setContent { RebuildApp(repo, platform, clock = { now }) }
         tap("Plan")
-        compose.onNodeWithTag("plan-slot-push-lateral").performScrollTo().performClick()
+        scrollClearAndTap("plan-slot-push-lateral")
         compose.waitForIdle()
         shot("$mode-plan-slot-after")
         tap("Cancel")
@@ -462,6 +464,30 @@ class SwitchExerciseUiTest {
         compose.onNodeWithTag("exercise-chip-2").performTouchInput { longClick() }
         compose.waitForIdle()
         shot("$mode-hold-menu-after")
+    }
+
+    private fun scrollClearAndTap(tag: String) {
+        val target = compose.onNodeWithTag(tag)
+        target.performScrollTo()
+        compose.waitForIdle()
+        val node = target.fetchSemanticsNode()
+        val bottomGlass = compose.onAllNodes(hasTestTag("bottom-glass")).fetchSemanticsNodes().firstOrNull()?.boundsInRoot
+        if (bottomGlass != null) {
+            val overlap = node.boundsInRoot.bottom - bottomGlass.top
+            if (overlap > 0f) {
+                var scrollable = node.parent
+                while (scrollable != null && scrollable.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.ScrollBy) == null) {
+                    scrollable = scrollable.parent
+                }
+                val scrollBy = scrollable?.config?.getOrNull(androidx.compose.ui.semantics.SemanticsActions.ScrollBy)?.action
+                if (scrollBy != null) {
+                    compose.runOnIdle { scrollBy(0f, overlap) }
+                    compose.waitForIdle()
+                }
+            }
+        }
+        target.performClick()
+        compose.waitForIdle()
     }
 
     private fun tap(text: String) {

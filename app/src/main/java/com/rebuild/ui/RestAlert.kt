@@ -1,61 +1,48 @@
 package com.rebuild.ui
 
 import com.rebuild.ui.theme.InkPress
-import android.provider.Settings
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Surface
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
+import com.rebuild.ui.theme.animationsOff
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.ui.platform.LocalView
-import androidx.core.view.WindowCompat
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
@@ -219,27 +206,34 @@ internal fun RestEndWatcher(
  * TalkBack hears the end and what's next. A ringing alarm's Stop lives in the rest bar's place, not here.
  */
 @Composable
-internal fun RestEndOverlay(end: RestEnd, alert: RestAlert, onDone: () -> Unit, restBarTop: Float? = null) {
-    val context = LocalContext.current
-    val still = remember(context) {
-        runCatching { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) }
-            .getOrDefault(1f) == 0f
-    }
+internal fun RestEndOverlay(
+    end: RestEnd,
+    alert: RestAlert,
+    onDone: () -> Unit,
+    restBarBounds: androidx.compose.ui.geometry.Rect? = null
+) {
+    val still = animationsOff()
     val done by rememberUpdatedState(onDone)
     Box(Modifier.fillMaxSize().testTag("rest-end-overlay")) {
         when (alert.visual) {
             RestVisual.FLASH -> RestEndGlow(end, still, onFinished = { done() })
             RestVisual.SWEEP -> {
-                // Amber under the status bar: its icons turn dark for the moment, then go back.
+                // Amber under the status bar: its icons turn dark while the sheet covers the top, then restore as it drops.
                 val view = LocalView.current
-                DisposableEffect(end) {
+                var sheetLeaving by remember(end) { mutableStateOf(false) }
+                DisposableEffect(end, sheetLeaving) {
                     val window = (view.context as? android.app.Activity)?.window
                     val controller = window?.let { WindowCompat.getInsetsController(it, view) }
                     val before = controller?.isAppearanceLightStatusBars
-                    controller?.isAppearanceLightStatusBars = true
+                    if (!sheetLeaving) controller?.isAppearanceLightStatusBars = true
                     onDispose { if (before != null) controller.isAppearanceLightStatusBars = before }
                 }
-                RestEndTakeover(end, still, end.about, end.shortPause, onFinished = { done() }, startTop = restBarTop)
+                RestEndTakeover(
+                    end, still, end.about, end.shortPause,
+                    onFinished = { done() },
+                    startBounds = restBarBounds,
+                    onLeaving = { sheetLeaving = true }
+                )
             }
             RestVisual.NONE -> LaunchedEffect(end) { done() }
         }
@@ -260,7 +254,7 @@ internal const val FLASH_TOTAL_MS = FLASH_PERIOD_MS * (FLASH_BEATS - 1) + FLASH_
 
 /**
  * How bright the flash is [t] ms in, from 0 to 1: three beats a second apart (well under three a second). Each beat
- * swells in 140 ms with an ease-out cubic and settles over 460 ms with a smootherstep, so the light leaves and
+ * swells in 140 ms with a smoothstep and settles over 460 ms with a smootherstep, so the light leaves and
  * reaches its peak with zero speed: no corners anywhere in the curve, which is what makes it read as smooth.
  */
 internal fun flashLevel(t: Float): Float {
@@ -283,11 +277,17 @@ internal fun flashLevel(t: Float): Float {
 }
 
 /**
- * A ringing rest alarm, docked exactly where the rest bar was and in its amber: the overtime counting up in the
- * countdown's numerals, and one ink Stop pill like the bar's Skip.
+ * A ringing rest alarm, docked in the rest bar's exact 20 dp silhouette and ignited to full amber: the overtime
+ * counting up in the countdown's numerals, and one ink Stop pill optically centered on the right.
  */
 @Composable
-internal fun RestAlarmBar(since: Long, clock: () -> Long, onStop: () -> Unit) {
+internal fun RestAlarmBar(
+    since: Long,
+    clock: () -> Long,
+    onStop: () -> Unit,
+    aboveNavBar: Boolean = false,
+    floatingOverPage: Boolean = aboveNavBar
+) {
     var now by remember { mutableLongStateOf(clock()) }
     LaunchedEffect(since) {
         while (true) {
@@ -298,34 +298,61 @@ internal fun RestAlarmBar(since: Long, clock: () -> Long, onStop: () -> Unit) {
     // Counted from the first second, so it never reads "+0:00" as if nothing had happened.
     val over = ((now - since).coerceAtLeast(0) / 1000).toInt().coerceAtLeast(1)
     val colors = MaterialTheme.colorScheme
-    Surface(
-        color = colors.primaryContainer, // fill: softened on dark
-        contentColor = colors.onPrimaryContainer,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        modifier = Modifier.fillMaxWidth().testTag("rest-end-alarm")
-    ) { InkPress { // on the amber sheet, presses are ink
-        Row(
-            Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f).clearAndSetSemantics {
-                contentDescription = "Rest over, alarm ringing"
-                liveRegion = LiveRegionMode.Assertive
-            }) {
-                Text("Rest over", style = overlineStyle())
-                Text("+${formatRest(over)}", style = MaterialTheme.typography.displayMedium,
-                    modifier = Modifier.testTag("rest-end-title"))
+    val largeText = LocalDensity.current.fontScale > 1.3f
+    val compact = compactLandscapeInput() || shortLandscapeWindow() || largeText
+    FloatingBarSlot(aboveNavBar = aboveNavBar) {
+        Surface(
+            color = colors.primaryContainer, // ignites to full amber while alarm rings
+            contentColor = colors.onPrimaryContainer,
+            shape = MaterialTheme.shapes.medium,
+            shadowElevation = floatingCardElevation(floatingOverPage),
+            modifier = Modifier.fillMaxWidth().testTag("rest-end-alarm")
+        ) { InkPress { // on the amber card, presses are ink
+            Row(
+                Modifier.padding(
+                    start = if (compact && largeText) 12.dp else if (compact) 16.dp else 20.dp,
+                    end = if (compact) 8.dp else 16.dp,
+                    top = if (compact) 8.dp else 12.dp,
+                    bottom = if (compact) 8.dp else 12.dp
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp)
+            ) {
+                Column(Modifier.weight(1f).clearAndSetSemantics {
+                    contentDescription = "Rest over, alarm ringing"
+                    liveRegion = LiveRegionMode.Assertive
+                }) {
+                    if (compact) {
+                        FitText(
+                            "Rest over +${formatRest(over)}",
+                            style = MaterialTheme.typography.titleLarge.copy(fontFamily = com.rebuild.ui.theme.Numerals),
+                            minScale = 0.35f,
+                            modifier = Modifier.fillMaxWidth().testTag("rest-end-title")
+                        )
+                    } else {
+                        Text("Rest over", style = instrumentEyebrowStyle())
+                        Text(
+                            "+${formatRest(over)}",
+                            style = MaterialTheme.typography.displaySmall.copy(
+                                fontSize = 40.sp, lineHeight = 40.sp, letterSpacing = (-0.8).sp
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(top = 2.dp).testTag("rest-end-title")
+                        )
+                    }
+                }
+                FilledTonalButton(
+                    onClick = onStop,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = colors.onPrimaryContainer, contentColor = colors.primaryContainer),
+                    contentPadding = PaddingValues(horizontal = if (compact) 16.dp else 22.dp),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("rest-end-stop")
+                        .semantics { contentDescription = "Stop alarm" }
+                ) { Text("Stop", maxLines = 1, softWrap = false) }
             }
-            FilledTonalButton(
-                onClick = onStop,
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = colors.onPrimaryContainer, contentColor = colors.primaryContainer),
-                contentPadding = PaddingValues(horizontal = 24.dp),
-                modifier = Modifier.heightIn(min = 48.dp).testTag("rest-end-stop")
-                    .semantics { contentDescription = "Stop alarm" }
-            ) { Text("Stop", maxLines = 1) }
-        }
-    } }
+        } }
+    }
 }
 
 /** Keeps the latest [RestEnd] for [RestEndOverlay]; a preview from settings uses the same path. */

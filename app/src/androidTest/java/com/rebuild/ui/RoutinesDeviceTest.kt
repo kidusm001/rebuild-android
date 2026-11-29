@@ -232,7 +232,7 @@ class RoutinesDeviceTest {
     }
 
     private fun openRoutine(id: String) {
-        rule.onNodeWithTag("open-routines").performScrollTo().performClick()
+        rule.onNodeWithTag("open-routines").scrollClearOfChrome(rule).performClick()
         rule.onNodeWithTag("routine-row-$id").performScrollTo().performClick()
         rule.waitForIdle()
     }
@@ -241,7 +241,7 @@ class RoutinesDeviceTest {
     fun builtRoutineNeedsReviewedTargetsAndStartsAsAnExtraSession() {
         val repo = repository()
         launch(repo)
-        rule.onNodeWithTag("open-routines").performScrollTo().assertTextContains("Your routines").performClick()
+        rule.onNodeWithTag("open-routines").scrollClearOfChrome(rule).assertTextContains("Your routines").performClick()
         rule.onNodeWithTag("routines-empty").assertIsDisplayed()
         rule.onNodeWithTag("routine-new").performClick()
 
@@ -349,7 +349,7 @@ class RoutinesDeviceTest {
         rule.onNodeWithTag("routine-start").assertTextContains("Start as extra session")
 
         // A free day: shown as a rest day and added directly.
-        rule.onNodeWithTag("routine-schedule").performScrollTo().performClick()
+        rule.onNodeWithTag("routine-schedule").scrollClearOfChrome(rule).performClick()
         assertDialogShows("Add Arms to a week")
         rule.onNodeWithTag("schedule-phase-INTRO_TWO").assert(hasContentDescription("Build consistency, current phase"))
         rule.onNodeWithTag("schedule-confirm").assertIsNotEnabled()
@@ -368,7 +368,7 @@ class RoutinesDeviceTest {
         rule.onNodeWithText("Added to the Build consistency week on Monday.").assertIsDisplayed()
 
         // A taken day never loses its routine silently: alongside or an explicit replacement.
-        rule.onNodeWithTag("routine-schedule").performScrollTo().performClick()
+        rule.onNodeWithTag("routine-schedule").scrollClearOfChrome(rule).performClick()
         assertDialogShows("Add Arms to a week")
         rule.onNodeWithTag("schedule-day-1").performScrollTo().assertTextContains("Arms")
         rule.onNodeWithTag("schedule-day-2").performScrollTo().assertTextContains("Upper").performClick()
@@ -401,7 +401,7 @@ class RoutinesDeviceTest {
         rule.onNodeWithTag("week-row-${tuesday.id}").performScrollTo().assert(hasAnyDescendant(hasText("Arms")))
 
         // Starting the library routine asks which workout it is: nothing preselected.
-        rule.onNodeWithTag("open-routines").performScrollTo().assertTextContains("Start one of your routines").performClick()
+        rule.onNodeWithTag("open-routines").scrollClearOfChrome(rule).assertTextContains("Start one of your routines").performClick()
         rule.onNodeWithTag("routine-row-r-arms").assert(hasText("Build consistency: Mon, Tue", substring = true)).performClick()
         rule.onNodeWithTag("routine-start").performClick()
         assertDialogShows("Start Arms")
@@ -442,7 +442,7 @@ class RoutinesDeviceTest {
         assertEquals("The library edit never reached the copy", listOf(face, hammer),
             repo.state.value.placementExercises(repo.state.value.placements.single()))
 
-        rule.onNodeWithTag("plan-options-p-mon").performScrollTo()
+        rule.onNodeWithTag("plan-options-p-mon").scrollClearOfChrome(rule)
             .assert(hasContentDescription("Options for Arms, Monday")).performClick()
         rule.onNodeWithTag("plan-menu-update").performClick()
         assertDialogShows("Update from Arms?")
@@ -454,7 +454,7 @@ class RoutinesDeviceTest {
             .assertTextEquals("Your routine · copy of Arms in your library")
 
         // Moving onto a taken day asks the same question; replacing takes off exactly that routine.
-        rule.onNodeWithTag("plan-options-p-mon").performScrollTo().performClick()
+        rule.onNodeWithTag("plan-options-p-mon").scrollClearOfChrome(rule).performClick()
         rule.onNodeWithTag("plan-menu-update").assertDoesNotExist()
         rule.onNodeWithTag("plan-menu-move").performClick()
         assertDialogShows("Change day · Arms")
@@ -474,8 +474,8 @@ class RoutinesDeviceTest {
         rule.onNodeWithTag("plan-occurrence-lower-a").assertDoesNotExist()
 
         // Put back onto its day, which the copy now holds: explicit again.
-        rule.onNodeWithTag("plan-taken-off-lower-a").performScrollTo().assert(hasAnyDescendant(hasText("Thursday")))
-        rule.onNodeWithTag("plan-put-back-lower-a").performClick()
+        rule.onNodeWithTag("plan-taken-off-lower-a").scrollClearOfChrome(rule).assert(hasAnyDescendant(hasText("Thursday")))
+        rule.onNodeWithTag("plan-put-back-lower-a").scrollClearOfChrome(rule).performClick()
         assertDialogShows("Put Lower A back")
         rule.onNodeWithTag("schedule-conflict")
             .assertTextEquals("Thursday already has Arms. Add this as another workout that day, or replace one.")
@@ -525,7 +525,7 @@ class RoutinesDeviceTest {
         launch(repo)
         rule.onNodeWithText("History").performClick()
         rule.onNodeWithTag("history-workouts").performScrollToNode(hasText("Upper"))
-        rule.onNodeWithText("Upper", substring = false).performClick()
+        rule.onNodeWithText("Upper", substring = false).clearOfChrome(rule).performClick()
         rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag("save-as-routine"))
         rule.onNodeWithTag("save-as-routine").performClick()
 
@@ -576,7 +576,7 @@ class RoutinesDeviceTest {
         assertWhole("routine-start")
         assertWhole("routine-schedule")
 
-        rule.onNodeWithTag("routine-edit").performScrollTo().performClick()
+        rule.onNodeWithTag("routine-edit").scrollClearOfChrome(rule).performClick()
         // Large text moves each row's controls under its name, so neither is squeezed.
         val text = draftRow(1, "Dumbbell hammer curl").fetchSemanticsNode().boundsInRoot
         listOf("draft-up-1", "draft-down-1", "draft-remove-1").forEach { tag ->
@@ -588,7 +588,7 @@ class RoutinesDeviceTest {
         assertWhole("routine-save")
         rule.onNodeWithContentDescription("Back").performClick()
 
-        rule.onNodeWithTag("routine-schedule").performScrollTo().performClick()
+        rule.onNodeWithTag("routine-schedule").scrollClearOfChrome(rule).performClick()
         assertDialogShows("Add Arms to a week")
         assertWhole("schedule-day-7")
         rule.onNodeWithTag("schedule-day-2").performScrollTo().performClick()
@@ -617,7 +617,7 @@ class RoutinesDeviceTest {
 
         // Change day: the confirm button waits for the choice, so the question shows without the user scrolling.
         rule.onNodeWithText("Plan", substring = false).performClick()
-        rule.onNodeWithTag("plan-options-p-mon").performScrollTo().performClick()
+        rule.onNodeWithTag("plan-options-p-mon").scrollClearOfChrome(rule).performClick()
         rule.onNodeWithTag("plan-menu-move").performClick()
         assertDialogShows("Change day · Arms")
         rule.onNodeWithTag("schedule-day-7").performScrollTo().assertTextContains("Lower B").performClick()
@@ -634,7 +634,7 @@ class RoutinesDeviceTest {
         // From the library, below the phase choices: the last day, then another taken day.
         rule.onNodeWithText("Today").performClick()
         openRoutine("r-arms")
-        rule.onNodeWithTag("routine-schedule").performScrollTo().performClick()
+        rule.onNodeWithTag("routine-schedule").scrollClearOfChrome(rule).performClick()
         assertDialogShows("Add Arms to a week")
         rule.onNodeWithTag("schedule-day-7").performScrollTo().assertTextContains("Lower B").performClick()
         rule.waitForIdle()
@@ -664,7 +664,7 @@ class RoutinesDeviceTest {
         landscape()
         launch(repo)
         openRoutine("r-arms")
-        rule.onNodeWithTag("routine-edit").performScrollTo().performClick()
+        rule.onNodeWithTag("routine-edit").scrollClearOfChrome(rule).performClick()
         rule.onNodeWithTag("routine-save").assertTextContains("Save changes").assertIsDisplayed()
         rule.onNodeWithTag("routine-name").performClick()
         waitForSettledIme()
@@ -736,7 +736,7 @@ class RoutinesDeviceTest {
         }
         launch(repo)
         openRoutine("r-switch")
-        rule.onNodeWithTag("routine-edit").performScrollTo().performClick()
+        rule.onNodeWithTag("routine-edit").scrollClearOfChrome(rule).performClick()
         draftRow(0, "Cable lateral raise").performClick()
         assertDialogShows("Cable lateral raise")
         rule.onNodeWithTag("draft-switch-exercise").performScrollTo().performClick()

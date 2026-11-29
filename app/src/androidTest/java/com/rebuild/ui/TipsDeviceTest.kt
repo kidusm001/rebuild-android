@@ -109,11 +109,11 @@ class TipsDeviceTest {
 
         // More › Tips: "Show tips again" brings dismissed tips back directly, and the switch turns them off and back on.
         rule.onNodeWithText("More").performClick()
-        rule.onNodeWithTag("more-reset-tips").performScrollTo().performClick()
+        rule.onNodeWithTag("more-reset-tips").scrollClearOfChrome(rule).performClick()
         assertTrue(platform.tips.value.dismissed.isEmpty())
         assertTrue(Tip.BACKUP_AFTER_THREE in platform.tips.value.forceShow)
 
-        rule.onNodeWithTag("more-show-tips").performScrollTo().assertIsOn().performClick()
+        rule.onNodeWithTag("more-show-tips").scrollClearOfChrome(rule).assertIsOn().performClick()
         assertFalse(platform.tips.value.enabled)
         rule.onNodeWithTag("more-show-tips").assertIsOff().performClick()
         assertTrue(platform.tips.value.enabled)
