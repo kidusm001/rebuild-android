@@ -223,7 +223,7 @@ class AccessibilityDeviceTest {
         rule.onRoot().tryPerformAccessibilityChecks()
         rule.onNodeWithTag("entry-kg").performScrollTo().performClick()
         // Let the keyboard settle first so the field is measured in its final place.
-        rule.waitUntil(5_000) { imeBottom > 0 && imeBottom == imeTarget }
+        rule.awaitImeSettled({ imeBottom }, { imeTarget })
         rule.onNodeWithTag("entry-kg").performTextInput("20")
         rule.onRoot().tryPerformAccessibilityChecks()
         rule.onNodeWithContentDescription("Rest options").performClick()

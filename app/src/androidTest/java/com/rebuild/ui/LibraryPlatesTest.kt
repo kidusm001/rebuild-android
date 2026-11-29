@@ -443,7 +443,7 @@ class LibraryPlatesTest {
         rule.onNodeWithText("All exercises").performScrollTo().performClick()
         rule.onNodeWithTag("library-search").performTextReplacement(chosen.name)
         // A real keyboard must open; Back hides it, without exiting the picker or losing the query.
-        rule.waitUntil(5000) { ime > 0 }
+        rule.awaitImeShown({ ime })
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         rule.onNodeWithTag("library-results").performScrollToNode(hasTestTag("library-${chosen.id}"))
         rule.onNodeWithTag("library-${chosen.id}").performClick()
@@ -480,7 +480,7 @@ class LibraryPlatesTest {
         }
         rule.onNodeWithText("Resume workout").performScrollTo().performClick()
         rule.onNodeWithTag("entry-plates").performScrollTo().performClick()
-        rule.waitUntil(5000) { ime > 0 && ime == target }
+        rule.awaitImeSettled({ ime }, { target })
         rule.waitForIdle()
         val rest = rule.onNodeWithTag("rest-bar").fetchSemanticsNode().boundsInRoot
         listOf("entry-plates", "entry-reps", "entry-rir", "log-set").forEach {
