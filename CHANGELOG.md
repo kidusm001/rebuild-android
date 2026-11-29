@@ -4,6 +4,11 @@ Every version installs over the one before it with the same signing key and keep
 on, release APKs are built and published by [GitHub Actions](.github/workflows/release.yml); notes for each are in
 [docs/releases](docs/releases/).
 
+## 0.7.1 (version code 30)
+- Top bar buttons (Back, Finish and the ⋮ menu) work with a normal finger tap again. Since 0.6.0 a tap that moved
+  even slightly showed its press and then did nothing.
+- Holding and dragging the bottom bar's highlight now keeps it under your finger instead of lagging behind.
+
 ## 0.7.0 (version code 29)
 - A floating bottom bar: navigation is now a compact capsule over frosted glass, and content scrolls smoothly under it.
   Hold the highlight and drag to scrub between tabs; the pill moves like a liquid lens, swelling and stretching in
