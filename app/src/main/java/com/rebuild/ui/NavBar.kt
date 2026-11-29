@@ -543,9 +543,14 @@ internal fun RebuildNavBar(
                                     val releasedAt = followSlot
                                     scope.launch {
                                         // The settle starts exactly where the pill was drawn, then takes over drawing.
-                                        indicatorSlot.snapTo(releasedAt)
-                                        following = false
-                                        followVelocity = 0f
+                                        // Drawing goes back to the settle even if the snap is interrupted, so the pill
+                                        // can never stay frozen at the drag's last position.
+                                        try {
+                                            indicatorSlot.snapTo(releasedAt)
+                                        } finally {
+                                            following = false
+                                            followVelocity = 0f
+                                        }
                                         if (animOff) indicatorSlot.snapTo(commitIndex.toFloat())
                                         else indicatorSlot.animateTo(
                                             targetValue = commitIndex.toFloat(),
