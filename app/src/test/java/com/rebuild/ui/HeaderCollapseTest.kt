@@ -487,6 +487,7 @@ class HeaderCollapseTest {
             wide = false
             navBeneath = true
         }
+        var glass: AppBottomGlass? = null
         compose.setContent {
             RebuildTheme {
                 chrome.density = androidx.compose.ui.platform.LocalDensity.current
@@ -504,6 +505,7 @@ class HeaderCollapseTest {
                     restBar = null,
                     snackbar = {}
                 ) {
+                    glass = LocalAppBottomGlass.current
                     androidx.compose.foundation.layout.Box(
                         Modifier.layerInsets(chrome, Tab.HISTORY.route, live = true)
                     ) {
@@ -520,14 +522,21 @@ class HeaderCollapseTest {
         val beneath = compose.onAllNodes(hasTestTag("bottom-glass")).fetchSemanticsNodes()
         assertEquals("glass stays composed while the nav is beneath the layers", 1, beneath.size)
         val bounds = beneath.single().boundsInRoot
+        assertEquals("hidden while the nav is beneath the layers", 0f, glass!!.alpha(), 0f)
+        assertTrue("lets taps through to the layer while hidden", glass!!.passesInput)
 
         compose.mainClock.autoAdvance = false
         chrome.navBeneath = false
+        // Drawn with no recomposition in between, exactly as the layer clip is: the glass is back the frame the clip
+        // drops.
+        assertEquals("shows again as soon as the nav is back above the layers", 1f, glass!!.alpha(), 0f)
         compose.mainClock.advanceTimeByFrame()
         val settled = compose.onAllNodes(hasTestTag("bottom-glass")).fetchSemanticsNodes()
         assertEquals("the same glass shows the frame the pop ends", 1, settled.size)
         assertEquals("it does not move when the nav comes back above the layers", bounds, settled.single().boundsInRoot)
         compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertTrue("occludes the page again once settled", !glass!!.passesInput)
     }
 
     @Test fun bottomGlassMovesCleanlyWithImeAtConstantHeight() {

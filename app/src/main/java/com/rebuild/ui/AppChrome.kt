@@ -227,6 +227,8 @@ internal class AppBottomGlass {
     var topInset by mutableIntStateOf(0)
     var shows by mutableStateOf(false)
     var interactive by mutableStateOf(true)
+    /** Hidden (alpha 0) while the nav sits beneath the layers: it then lets input through to the layer instead. */
+    var passesInput by mutableStateOf(false)
     var alpha: () -> Float by mutableStateOf({ 1f })
 }
 
@@ -274,6 +276,9 @@ internal fun AppFrame(
     }
     appGlass.shows = glassShows
     appGlass.interactive = chrome.navInteractive || hasBars
+    // Read in composition, so it trails the alpha by a frame at the end of a move; that frame only lets a tap through
+    // to the layer, as before the glass stayed composed, never shows anything.
+    appGlass.passesInput = chrome.navBeneath && !chrome.wide && !hasBars
     appGlass.alpha = glassAlpha
     Layout(
         modifier = modifier,
