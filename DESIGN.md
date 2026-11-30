@@ -73,7 +73,7 @@ Everything visual comes from `ui/theme/Theme.kt` and the shared components in
   that feathered edge replaces the page's top fade. Grey text never sits on the
   glass: the subtitle is gone before anything scrolls under it.
 - **Motion.** Only state changes move. State changes take 150–220 ms; navigation
-  and sheets up to 300 ms, readable by 150 ms; exits are faster than entrances.
+  and sheets up to 300 ms (a chart's line drawing in, 600 ms, is the one longer rule), readable by 150 ms; exits are faster than entrances.
   Travel that comes with a fade stays visible; sideways means sequence, counts
   roll in the direction they change. Motion that follows a finger is instant.
   Every value comes from `ui/theme/Motion.kt`. Android's animation scale,
@@ -200,6 +200,14 @@ Happy Scale, Libra, Strong and Hevy:
   its height, so touching never moves the chart, and vertical drags still scroll the page.
   Screen readers use the chart like a slider: swiping up or down steps through
   the points and reads each one.
+- Every line chart draws itself in: its line, wash, points, ring and rep labels
+  are revealed left to right over 600 ms (Draw in) once at least half of it is
+  on screen, and again when its data or range changes. Gridlines, axes, readout
+  and touch are there from the first frame, and a touch shows the chart whole.
+  A kept tab, a History page off to the side or a card below the fold waits
+  until it is seen; once started it runs to the end. It plays once per data: a
+  chart scrolled away and back, or rotated, is already drawn. With Remove
+  animations the chart is whole from its first frame.
 
 **History** opens on a month calendar of finished workouts (a filled day opens
 the workout; today is a neutral outline, so it never reads as a workout) and

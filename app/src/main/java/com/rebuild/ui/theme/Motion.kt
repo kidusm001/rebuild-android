@@ -71,6 +71,10 @@ object Motion {
     const val Short = 150
     const val Medium = 220
     const val Long = 300
+    /** A chart's line drawing in: long enough to read as being drawn, the one rule past [Long]. */
+    const val Draw = 600
+    /** How much of a chart must be on screen before it draws in. */
+    const val DrawInSeen = 0.5f
 
     // Real-time thresholds (ms): never scaled.
     /** A save running longer than this shows the busy look. */
@@ -131,6 +135,11 @@ object Motion {
     fun <T> collapseSizeSpec(): FiniteAnimationSpec<T> = tween(Short, easing = Standard)
     /** Move within: offset or position inside a screen, [Medium], [Standard]. */
     fun <T> moveWithinSpec(): FiniteAnimationSpec<T> = tween(Medium, easing = Standard)
+    /**
+     * Draw in: a chart's line, wash and points revealed left to right over [Draw], [Travel], from t = 0. Nothing waits
+     * on it: the readout, axes and touch are live from the first frame.
+     */
+    fun <T> drawInSpec(): FiniteAnimationSpec<T> = tween(Draw, easing = Travel)
     /** Page: a programmatic pager move, [Long], [Standard]. */
     fun <T> pageSpec(): FiniteAnimationSpec<T> = tween(Long, easing = Standard)
     /** Travel of a Lateral enter: [Long] for navigation, [Medium] inside the workout; [Travel]. */

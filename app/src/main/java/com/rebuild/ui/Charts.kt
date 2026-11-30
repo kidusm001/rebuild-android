@@ -26,7 +26,21 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.animation.core.Animatable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.flow.first
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.platform.LocalInspectionMode
+import com.rebuild.ui.theme.Motion
+import com.rebuild.ui.theme.animationsOff
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -276,11 +290,13 @@ internal fun TrendChart(
             MotionCrossfade(Triple(raw, line, from), modifier = Modifier.weight(1f), label = "chart") { (shownRaw, shownLine, start) ->
                 val shownDays = (to.toEpochDay() - start.toEpochDay()).coerceAtLeast(1)
                 val marked = shownPoint.takeIf { selection.value != null && start == from }
+                val drawIn = rememberDrawIn(Triple(shownRaw, shownLine, start))
                 Canvas(Modifier.fillMaxWidth().height(chartHeight)
                     .chartSemantics(description, points.size, selection.value, read?.let { "${it.first}, ${it.second}" } ?: "") {
                         selection.value = it
                     }
                     .chartTouch(points.size, xs) { selection.value = it }
+                    .then(drawIn.modifier)
                     .testTag("trend-chart")) {
                     val pad = inset.toPx()
                     val h = size.height - pad * 2
@@ -293,26 +309,28 @@ internal fun TrendChart(
                     }
                     if (marked != null) drawLine(colors.outline, Offset(x(marked.date), 0f), Offset(x(marked.date), size.height),
                         strokeWidth = 1.dp.toPx())
-                    shownRaw.forEach { p ->
-                        drawCircle(colors.onSurfaceVariant.copy(alpha = 0.55f), radius = 3.dp.toPx(), center = Offset(x(p.date), y(p.value)),
-                            style = Stroke(width = 1.5.dp.toPx()))
-                    }
-                    shownLine.forEach { segment ->
-                        val pts = segment.map { Offset(x(it.date), y(it.value)) }
-                        if (pts.size > 1) {
-                            val line = smoothPath(pts)
-                            // A soft amber wash under the line, fading to the card.
-                            val area = smoothPath(pts).apply { lineTo(pts.last().x, size.height); lineTo(pts.first().x, size.height); close() }
-                            drawPath(area, Brush.verticalGradient(listOf(fill.copy(alpha = 0.35f), fill.copy(alpha = 0f))))
-                            drawPath(line, stroke, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    drawnIn(drawIn.fraction(touched = selection.value != null)) {
+                        shownRaw.forEach { p ->
+                            drawCircle(colors.onSurfaceVariant.copy(alpha = 0.55f), radius = 3.dp.toPx(), center = Offset(x(p.date), y(p.value)),
+                                style = Stroke(width = 1.5.dp.toPx()))
                         }
-                        pts.forEach { drawCircle(stroke, radius = 2.5.dp.toPx(), center = it) }
-                    }
-                    val ring = marked ?: points.lastOrNull()?.takeIf { start == from }
-                    if (ring != null) {
-                        val c = Offset(x(ring.date), y(ring.value))
-                        drawCircle(cardColor, radius = 7.dp.toPx(), center = c)
-                        drawCircle(stroke, radius = 7.dp.toPx(), center = c, style = Stroke(width = 3.dp.toPx()))
+                        shownLine.forEach { segment ->
+                            val pts = segment.map { Offset(x(it.date), y(it.value)) }
+                            if (pts.size > 1) {
+                                val line = smoothPath(pts)
+                                // A soft amber wash under the line, fading to the card.
+                                val area = smoothPath(pts).apply { lineTo(pts.last().x, size.height); lineTo(pts.first().x, size.height); close() }
+                                drawPath(area, Brush.verticalGradient(listOf(fill.copy(alpha = 0.35f), fill.copy(alpha = 0f))))
+                                drawPath(line, stroke, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                            }
+                            pts.forEach { drawCircle(stroke, radius = 2.5.dp.toPx(), center = it) }
+                        }
+                        val ring = marked ?: points.lastOrNull()?.takeIf { start == from }
+                        if (ring != null) {
+                            val c = Offset(x(ring.date), y(ring.value))
+                            drawCircle(cardColor, radius = 7.dp.toPx(), center = c)
+                            drawCircle(stroke, radius = 7.dp.toPx(), center = c, style = Stroke(width = 3.dp.toPx()))
+                        }
                     }
                 }
             }
@@ -320,6 +338,70 @@ internal fun TrendChart(
         // The same start, middle and end dates as the exercise chart: no year when the range sits in one year, and
         // no middle date at large text, where it would run into the ends.
         DateAxis(from, to, days, today = to, start = 48.dp)
+    }
+}
+
+/**
+ * How much of a chart's line is drawn, 0 to 1, and the modifier that tells it when the chart can be seen. A chart draws
+ * itself in, left to right by Draw in, once [Motion.DrawInSeen] of it is on the screen in front (a kept tab
+ * built in the background, a pager page off to the side, or a card below the fold waits until it is seen), and again
+ * whenever [key] (its data or range) changes. Once started it runs to the end even if the chart scrolls partly away, so a
+ * half-drawn line never stays on screen. It draws once per [key]: a chart scrolled out of a list and back, or rebuilt
+ * after rotation, is already whole. With animations off (or in a preview) it is whole from the first frame.
+ */
+internal class DrawIn(private val drawn: Animatable<Float, *>, private val seen: MutableState<Boolean>) {
+    /** The fraction to draw. A touched chart is shown whole, so a selected point is never ahead of the line. */
+    fun fraction(touched: Boolean): Float = if (touched) 1f else drawn.value
+    /**
+     * Goes on the chart's canvas: the drawing starts once enough of it is in the window. Measured in the layout pass
+     * from its clipped bounds (a pager page off to the side or a card past the fold is clipped away), so it has no
+     * timer that could hold the line back.
+     */
+    val modifier: Modifier = Modifier.onGloballyPositioned { c ->
+        val area = c.size.width.toFloat() * c.size.height
+        // In a window too short to hold half of a tall chart, half of what the window can hold is enough.
+        val window = c.findRootCoordinates().size.let { it.width.toFloat() * it.height }
+        val needed = Motion.DrawInSeen * minOf(area, window)
+        val shown = c.boundsInWindow().let { area > 0f && it.width * it.height >= needed }
+        if (seen.value != shown) seen.value = shown
+    }
+}
+
+@Composable
+internal fun rememberDrawIn(key: Any?): DrawIn {
+    val whole = animationsOff() || LocalInspectionMode.current
+    // Saved with the chart, so a list item scrolled back into view (or a rotation) doesn't draw it in again.
+    val done = rememberSaveable(key) { mutableStateOf(whole) }
+    val drawn = remember(key) { Animatable(if (done.value) 1f else 0f) }
+    val seen = remember { mutableStateOf(false) }
+    val active = rememberUpdatedState(LocalLayerActive.current)
+    // Visibility and the layer only decide when it starts; neither recomposes the chart nor stops it part way.
+    LaunchedEffect(drawn) {
+        if (drawn.value >= 1f) return@LaunchedEffect
+        snapshotFlow { active.value && seen.value }.first { it }
+        drawn.animateTo(1f, Motion.drawInSpec())
+        done.value = true
+    }
+    return remember(drawn) { DrawIn(drawn, seen) }
+}
+
+/**
+ * Draws [block] revealed up to [fraction] of the chart's width, so a line and its marks appear as if drawn. Marks that
+ * stick out of the canvas (a ring at the top or the end, a label) are only cut on the right, and the reveal runs a ring's
+ * width past the edge so the latest ring is whole before the clip goes.
+ */
+/** How far past the right edge the reveal ends: wider than the latest ring (7 dp and half its stroke) sticks out. */
+internal val DrawInOvershoot = 12.dp
+
+internal inline fun DrawScope.drawnIn(fraction: Float, crossinline block: DrawScope.() -> Unit) {
+    when {
+        fraction <= 0f -> Unit
+        fraction >= 1f -> block()
+        else -> {
+            val far = size.maxDimension
+            val right = (size.width + DrawInOvershoot.toPx()) * fraction
+            clipRect(left = -far, top = -far, right = right, bottom = size.height + far) { block() }
+        }
     }
 }
 

@@ -835,7 +835,13 @@ internal fun ListRow(
             .fillMaxWidth()
             .heightIn(min = 56.dp)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .then(if (label != null) Modifier.clearAndSetSemantics { contentDescription = label } else Modifier)
+            .then(when {
+                label != null -> Modifier.clearAndSetSemantics { contentDescription = label }
+                // A row scrolled to a sliver at the viewport's edge drops its clipped-out text from the accessibility
+                // tree, leaving a clickable item with nothing to read; its own description stays with it.
+                onClick != null -> Modifier.semantics { contentDescription = listOfNotNull(headline, supporting).joinToString(", ") }
+                else -> Modifier
+            })
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (leading != null) 16.dp else 0.dp)

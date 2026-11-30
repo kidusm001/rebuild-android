@@ -70,6 +70,8 @@ class MotionCurvesTest {
         )
         specs.forEach { assertTrue(tween(it).durationMillis <= Motion.Long) }
         assertTrue("exits are faster than entrances", fadeOut.durationMillis < fadeIn.durationMillis)
+        // The one longer rule: a chart's line drawing in.
+        assertEquals(Motion.Draw, tween(Motion.drawInSpec<Float>()).durationMillis)
     }
 
     @Test fun fadeInOverKeepsIdenticalPixelsWhereAPlainCrossfadeDims() {
