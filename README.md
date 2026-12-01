@@ -7,6 +7,10 @@
 account, no backend, no analytics and no Internet permission; every workout lives in one transactional SQLite
 snapshot on the phone.
 
+[![The 60-second Rebuild film: logging beside last time, rest that keeps counting, the finish receipt, history, records, bodyweight and the weekly plan](docs/images/launch-film.jpg)](https://github.com/kidusm001/rebuild-android/raw/main/docs/video/rebuild-launch.mp4)
+
+[Download the 60-second film](https://github.com/kidusm001/rebuild-android/raw/main/docs/video/rebuild-launch.mp4) (1080p MP4 with sound, 10 MB), recorded from the real app.
+
 <p>
   <img src="docs/images/today.png" width="160" alt="Today: the scheduled workout and this week's checklist">
   <img src="docs/images/workout.png" width="160" alt="A workout: last time beside today for every set, with a drop listed under its set and the rest timer below">
