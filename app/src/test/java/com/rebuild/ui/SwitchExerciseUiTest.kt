@@ -98,6 +98,7 @@ class SwitchExerciseUiTest {
         compose.onNodeWithText("More for Shoulders").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("switch-option-lateral-db").performScrollTo().performClick()
         compose.waitForIdle()
+        awaitState(repo) { it.activeWorkout!!.exercises[2].exercise.id == "lateral-db" }
         assertEquals("lateral-db", repo.state.value.activeWorkout!!.exercises[2].exercise.id)
         assertTrue(repo.state.value.overrides.isEmpty())
     }
@@ -196,6 +197,7 @@ class SwitchExerciseUiTest {
         compose.onNodeWithText("Same movement").assertIsDisplayed()
         compose.onNodeWithText("Dumbbell lateral raise").performScrollTo().performClick()
         tap("Save to plan")
+        awaitState(repo) { it.overrides.size == 1 }
         assertEquals("lateral-db", repo.state.value.overrides.single().exerciseId)
     }
 
@@ -337,10 +339,13 @@ class SwitchExerciseUiTest {
         compose.waitForIdle()
         compose.onNodeWithTag("switch-option-curl-hammer").performScrollTo().performClick()
         compose.waitForIdle()
+        awaitState(repo) { it.activeWorkout!!.exercises.last().exercise.id == "curl-hammer" }
         val swapped = repo.state.value.activeWorkout!!.exercises.last()
         assertEquals("curl-hammer", swapped.exercise.id)
         assertTrue(swapped.optional)
         assertEquals(3, swapped.targetSets)
+        // The sheet closes once the switch has applied; until then the app beneath it takes no input.
+        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("switch-exercise-sheet")).fetchSemanticsNodes().isEmpty() }
         // Switch back via the exercise hold menu on the optional chip.
         compose.onNodeWithTag("exercise-chip-$lastIdx").performTouchInput { longClick() }
         compose.waitForIdle()
@@ -348,6 +353,7 @@ class SwitchExerciseUiTest {
         compose.waitForIdle()
         compose.onNodeWithTag("switch-option-curl-db").performScrollTo().performClick()
         compose.waitForIdle()
+        awaitState(repo) { it.activeWorkout!!.exercises.last().exercise.id == "curl-db" }
         assertEquals("curl-db", repo.state.value.activeWorkout!!.exercises.last().exercise.id)
         // Once a set is logged, the hold menu locks switching on the optional chip.
         runBlocking {
@@ -380,6 +386,7 @@ class SwitchExerciseUiTest {
         compose.waitForIdle()
         compose.onNodeWithTag("per-leg-yes").performClick()
         compose.waitForIdle()
+        awaitState(repo) { it.activeWorkout!!.exercises.single().exercise.id == "lunge-db" }
         val updated = repo.state.value.activeWorkout!!.exercises.single()
         assertEquals("lunge-db", updated.exercise.id)
         assertTrue(updated.perLeg)
@@ -488,6 +495,14 @@ class SwitchExerciseUiTest {
         }
         target.performClick()
         compose.waitForIdle()
+    }
+
+    /**
+     * Actions commit on the IO dispatcher, which [androidx.compose.ui.test.junit4.ComposeTestRule.waitForIdle] doesn't
+     * wait for: on a slow runner the state read straight after a tap can still be the old one.
+     */
+    private fun awaitState(repo: RebuildRepository, condition: (com.rebuild.domain.AppState) -> Boolean) {
+        compose.waitUntil(5_000) { condition(repo.state.value) }
     }
 
     private fun tap(text: String) {

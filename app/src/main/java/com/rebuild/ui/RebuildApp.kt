@@ -425,6 +425,7 @@ fun RebuildApp(
         }
         val base by androidx.compose.animation.animateColorAsState(targetBase, Motion.colourSpec(), label = "bars-base")
         val paintBarsBacking = !chrome.peeking && base != MaterialTheme.colorScheme.surface
+        SideEffect { chrome.barsBacked = paintBarsBacking }
         // Beside the rail the rail already consumes the Start cutout/bar inset, so shared bars only pad End.
         val barHorizontalInsets = if (wide && showsNav(route)) {
             WindowInsets.safeDrawing.only(WindowInsetsSides.End)
@@ -610,6 +611,30 @@ private fun SetLoggedTick(runner: ActionRunner, state: AppState) {
         haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.Confirm)
         runner.ticked(id)
     }
+}
+
+/**
+ * While the navigation bar must sit beneath the layers ([Chrome.navBeneath]), read live.
+ *
+ * A back preview between a screen with the bar and one without: for as long as it shows. A push or pop between the
+ * two: the whole move, except a pop back onto the screen with the bar, where only the screen leaving (on top) must
+ * cover it, so it ends the frame that layer is fully faded and the bar's opaque backing ([barsBacked], under a
+ * pinned workout dock) has gone. Waiting for the whole move, the slower travel of the screen coming back, left a bare
+ * strip behind the bar and then popped its glass in at once.
+ */
+internal fun navBeneathWhile(
+    pop: Boolean,
+    fade: Boolean,
+    targetShowsNav: Boolean,
+    leavingShowsNav: Boolean?,
+    peekShowsNav: Boolean?,
+    leavingAlpha: (() -> Float)?,
+    barsBacked: () -> Boolean
+): () -> Boolean = when {
+    peekShowsNav != null -> if (peekShowsNav != targetShowsNav) ({ true }) else ({ false })
+    fade || leavingShowsNav == null || leavingShowsNav == targetShowsNav -> ({ false })
+    pop && targetShowsNav && leavingAlpha != null -> ({ leavingAlpha() > 0f || barsBacked() })
+    else -> ({ true })
 }
 
 /** The push or pop itself: the incoming layer's Lateral enter, the outgoing one's Lateral exit, the Chrome shift. */
@@ -948,6 +973,14 @@ private fun AppDestination(
             else -> ({ out?.alpha?.value ?: 0f })
         }
     }
+    // The bar's glass is drawn inside the target layer, so where the bar follows that layer's alpha the glass must not
+    // follow it again: faded twice, the page would show through it unblurred while the screen comes back.
+    val navGlassAlpha = remember(plan, leaving, peek) {
+        val tShows = showsNav(plan.targetRoute)
+        val lShows = leavingRoute?.let(::showsNav)
+        if (peek == null && plan.move == Move.POP && plan.leaving != null && tShows && lShows == false) ({ 1f })
+        else navAlpha
+    }
     val glassTransitionAlpha = remember(plan, leaving, peek) {
         val target = book.motions[plan.target]
         val out = leaving?.let { book.motions[it] }
@@ -965,15 +998,24 @@ private fun AppDestination(
             else -> ({ 0f })
         }
     }
+    val navBeneath: () -> Boolean = remember(plan, leaving, peek) {
+        val out = leaving?.let { book.motions[it] }
+        navBeneathWhile(
+            pop = plan.move == Move.POP, fade = plan.move == Move.FADE,
+            targetShowsNav = showsNav(plan.targetRoute), leavingShowsNav = leavingRoute?.let(::showsNav),
+            peekShowsNav = peek?.showsNav, leavingAlpha = out?.let { o -> { o.alpha.value } },
+            barsBacked = { chrome.barsBacked }
+        )
+    }
     SideEffect {
         val tShows = showsNav(plan.targetRoute)
         val lShows = leavingRoute?.let(::showsNav)
         chrome.navAlpha = navAlpha
+        chrome.navGlassAlpha = navGlassAlpha
         chrome.glassTransitionAlpha = glassTransitionAlpha
         chrome.navInteractive = tShows && (lShows == null || lShows) && peek == null
         // (A peer fading in over another keeps it above: it comes and goes with the screen that shows it.)
-        chrome.navBeneath = (plan.move != Move.FADE && lShows != null && lShows != tShows) ||
-            (peek != null && peek!!.showsNav != tShows)
+        chrome.navBeneathWhile(navBeneath)
         chrome.peeking = peek != null
         onNavWanted(tShows || lShows == true || peek?.showsNav == true)
     }

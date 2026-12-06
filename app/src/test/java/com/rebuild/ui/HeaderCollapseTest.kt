@@ -539,6 +539,70 @@ class HeaderCollapseTest {
         assertTrue("occludes the page again once settled", !glass!!.passesInput)
     }
 
+    /**
+     * Popping the workout back onto Today: the nav is beneath the layers only while the workout leaving still shows.
+     * The glass must come back the frame that layer is fully faded, at full strength within Today's own layer, not
+     * once Today's slower parallax has settled (a bare strip, then the glass and blurred page appearing at once).
+     */
+    @Test fun navGlassReturnsTheFrameTheLeavingLayerIsGone() {
+        val leavingAlpha = androidx.compose.runtime.mutableFloatStateOf(1f)
+        val targetAlpha = androidx.compose.runtime.mutableFloatStateOf(0.6f)
+        val chrome = Chrome(navShownAtStart = true).apply {
+            wide = false
+            navBeneathWhile { leavingAlpha.floatValue > 0f }
+            navAlpha = { targetAlpha.floatValue }
+            navGlassAlpha = { 1f }
+        }
+        var glass: AppBottomGlass? = null
+        compose.setContent {
+            RebuildTheme {
+                chrome.density = androidx.compose.ui.platform.LocalDensity.current
+                val bottomInset = androidx.compose.runtime.remember {
+                    BottomInset { chrome.floatingBottomPx(Tab.HOME.route, live = true) }
+                }
+                AppFrame(
+                    chrome = chrome,
+                    targetRoute = Tab.HOME.route,
+                    barsBase = androidx.compose.material3.MaterialTheme.colorScheme.surface,
+                    paintBarsBacking = false,
+                    navBar = { RebuildNavBar(selected = Tab.HOME, onSelect = {}) },
+                    rail = null,
+                    watchBar = null,
+                    restBar = null,
+                    snackbar = {}
+                ) {
+                    glass = LocalAppBottomGlass.current
+                    androidx.compose.foundation.layout.Box(
+                        Modifier.layerInsets(chrome, Tab.HOME.route, live = true)
+                    ) {
+                        CompositionLocalProvider(LocalBottomInset provides bottomInset) {
+                            ScreenScaffold(title = "Today") {
+                                ScrollBody { Spacer(Modifier.height(2000.dp)) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        assertTrue("beneath while the workout leaving still shows", chrome.navBeneath)
+        assertEquals("glass hidden under the leaving workout", 0f, glass!!.alpha(), 0f)
+
+        compose.mainClock.autoAdvance = false
+        leavingAlpha.floatValue = 0.2f
+        assertTrue("still beneath while any of it shows", chrome.navBeneath)
+        leavingAlpha.floatValue = 0f
+        assertTrue("the nav comes back above the layers the moment the workout is gone", !chrome.navBeneath)
+        assertEquals(
+            "the glass is back at once, at full strength inside Today's layer (not faded again by the nav's alpha)",
+            1f, glass!!.alpha(), 0f
+        )
+        compose.mainClock.advanceTimeByFrame()
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertTrue("and occludes the page beneath it again", !glass!!.passesInput)
+    }
+
     @Test fun bottomGlassMovesCleanlyWithImeAtConstantHeight() {
         val imePx = androidx.compose.runtime.mutableIntStateOf(0)
         val liveIme = object : androidx.compose.foundation.layout.WindowInsets {
