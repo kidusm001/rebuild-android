@@ -4,6 +4,10 @@ Every version installs over the one before it with the same signing key and keep
 on, release APKs are built and published by [GitHub Actions](.github/workflows/release.yml); notes for each are in
 [docs/releases](docs/releases/).
 
+## 0.7.4 (version code 33)
+- Going back from a workout, a past workout or an editor no longer leaves a bare strip behind the bottom bar that then
+  pops into frosted glass: the glass is there as soon as the screen you left has faded.
+
 ## 0.7.3 (version code 32)
 - Line charts draw themselves in from left to right when you open them or pick another range: bodyweight and
   measurements, each exercise's heaviest set, and the set charts in History.
