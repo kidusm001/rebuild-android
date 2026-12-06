@@ -948,6 +948,13 @@ private fun AppDestination(
             else -> ({ out?.alpha?.value ?: 0f })
         }
     }
+    // The bar's glass is drawn inside the target layer, so where the bar follows that layer's alpha the glass must not
+    // follow it again: faded twice, the page would show through it unblurred while the screen comes back.
+    val navGlassAlpha = remember(plan, leaving, peek) {
+        val tShows = showsNav(plan.targetRoute)
+        val lShows = leavingRoute?.let(::showsNav)
+        if (peek == null && plan.leaving != null && tShows && lShows == false) ({ 1f }) else navAlpha
+    }
     val glassTransitionAlpha = remember(plan, leaving, peek) {
         val target = book.motions[plan.target]
         val out = leaving?.let { book.motions[it] }
@@ -965,15 +972,29 @@ private fun AppDestination(
             else -> ({ 0f })
         }
     }
+    val navBeneath: () -> Boolean = remember(plan, leaving, peek) {
+        val tShows = showsNav(plan.targetRoute)
+        val lShows = leavingRoute?.let(::showsNav)
+        val out = leaving?.let { book.motions[it] }
+        when {
+            peek != null -> if (peek!!.showsNav != tShows) ({ true }) else ({ false })
+            plan.move == Move.FADE || lShows == null || lShows == tShows -> ({ false })
+            // A pop back onto a screen with the bar: the screen leaving, on top, is the only thing the bar must stay
+            // under. Once it is fully faded the bar and its glass come back above the screen still easing in, rather
+            // than staying hidden behind a bare strip until that slower travel ends and then appearing at once.
+            plan.move == Move.POP && tShows && out != null -> ({ out.alpha.value > 0f })
+            else -> ({ true })
+        }
+    }
     SideEffect {
         val tShows = showsNav(plan.targetRoute)
         val lShows = leavingRoute?.let(::showsNav)
         chrome.navAlpha = navAlpha
+        chrome.navGlassAlpha = navGlassAlpha
         chrome.glassTransitionAlpha = glassTransitionAlpha
         chrome.navInteractive = tShows && (lShows == null || lShows) && peek == null
         // (A peer fading in over another keeps it above: it comes and goes with the screen that shows it.)
-        chrome.navBeneath = (plan.move != Move.FADE && lShows != null && lShows != tShows) ||
-            (peek != null && peek!!.showsNav != tShows)
+        chrome.navBeneathWhile(navBeneath)
         chrome.peeking = peek != null
         onNavWanted(tShows || lShows == true || peek?.showsNav == true)
     }

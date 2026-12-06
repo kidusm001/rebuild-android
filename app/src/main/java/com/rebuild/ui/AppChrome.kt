@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +61,9 @@ internal fun showsBottomGlass(route: String): Boolean =
 /** Top breathing clearance above floating shared bars and the floating nav capsule so the glass edge sits at the pill rim. */
 internal val FLOATING_BAR_TOP_GAP = 8.dp
 internal val NAV_BAR_TOP_GAP = 6.dp
+
+private val ALWAYS: () -> Boolean = { true }
+private val NEVER: () -> Boolean = { false }
 
 /** The layer key of the setup flow, which has no navigation and no shared bars. */
 internal const val SETUP_ROUTE = "setup"
@@ -112,14 +116,29 @@ internal class Chrome(navShownAtStart: Boolean = true) {
     val navShown = Animatable(if (navShownAtStart) 1f else 0f)
     /** The navigation overlay's alpha, following the layer that shows it. */
     var navAlpha: () -> Float by mutableStateOf({ 1f })
+    /**
+     * The same for the bar's glass, which is drawn inside the target layer and so already carries that layer's alpha:
+     * 1 where [navAlpha] follows the target, so the glass is never faded twice (page showing through it unblurred).
+     */
+    var navGlassAlpha: () -> Float by mutableStateOf({ 1f })
     /** The navigation overlay takes input only when it is opaque and its route is the target. */
     var navInteractive by mutableStateOf(true)
     /**
      * The navigation overlay is drawn beneath the layers: while a screen without it is pushed, popped or previewed by
      * a back gesture over one with it, so it is seen only through the screen that has it, never across the other.
      * (The screen that shows it leaves its own area for it empty.)
+     *
+     * Read live: a pop onto a screen with the bar ends it the frame the screen leaving is fully faded, not when the
+     * whole move (the slower parallax of the screen coming back) has finished, so the bar's glass is back as soon as
+     * nothing covers it. Derived, so readers are invalidated only when it flips, never per animation frame.
      */
-    var navBeneath by mutableStateOf(false)
+    var navBeneath: Boolean
+        get() = beneathNow.value
+        set(value) { beneathWhile = if (value) ALWAYS else NEVER }
+    private var beneathWhile: () -> Boolean by mutableStateOf(NEVER)
+    private val beneathNow = derivedStateOf { beneathWhile() }
+    /** [navBeneath] for as long as [condition] holds (read live, in any phase). */
+    fun navBeneathWhile(condition: () -> Boolean) { beneathWhile = condition }
     /** A predictive-back preview is actively shrinking the top screen, so shared bars drop any dock-colored backing slab. */
     var peeking by mutableStateOf(false)
     /** Transition alpha multiplier for [BottomGlass], preventing Frame-1 slam-on over opaque Workout/Editor screens. */
@@ -268,8 +287,8 @@ internal fun AppFrame(
             beneath && !hasBars -> 0f
             // With floating bars (e.g. WorkoutDetail <-> History with RestBar) it stays, behind only the bars.
             beneath -> chrome.barsReveal(targetRoute)
-            bottomNav && hasBars -> max(chrome.navAlpha(), chrome.barsReveal(targetRoute))
-            bottomNav -> chrome.navAlpha()
+            bottomNav && hasBars -> max(chrome.navGlassAlpha(), chrome.barsReveal(targetRoute))
+            bottomNav -> chrome.navGlassAlpha()
             else -> chrome.barsReveal(targetRoute)
         }
         (base * chrome.glassTransitionAlpha()).coerceIn(0f, 1f)
