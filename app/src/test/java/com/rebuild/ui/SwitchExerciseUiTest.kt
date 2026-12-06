@@ -344,6 +344,8 @@ class SwitchExerciseUiTest {
         assertEquals("curl-hammer", swapped.exercise.id)
         assertTrue(swapped.optional)
         assertEquals(3, swapped.targetSets)
+        // The sheet closes once the switch has applied; until then the app beneath it takes no input.
+        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("switch-exercise-sheet")).fetchSemanticsNodes().isEmpty() }
         // Switch back via the exercise hold menu on the optional chip.
         compose.onNodeWithTag("exercise-chip-$lastIdx").performTouchInput { longClick() }
         compose.waitForIdle()
@@ -384,6 +386,7 @@ class SwitchExerciseUiTest {
         compose.waitForIdle()
         compose.onNodeWithTag("per-leg-yes").performClick()
         compose.waitForIdle()
+        awaitState(repo) { it.activeWorkout!!.exercises.single().exercise.id == "lunge-db" }
         val updated = repo.state.value.activeWorkout!!.exercises.single()
         assertEquals("lunge-db", updated.exercise.id)
         assertTrue(updated.perLeg)
@@ -495,8 +498,8 @@ class SwitchExerciseUiTest {
     }
 
     /**
-     * Actions apply on the repository's own thread, which [androidx.compose.ui.test.junit4.ComposeTestRule.waitForIdle]
-     * doesn't wait for: on a slow runner the state read straight after a tap can still be the old one.
+     * Actions commit on the IO dispatcher, which [androidx.compose.ui.test.junit4.ComposeTestRule.waitForIdle] doesn't
+     * wait for: on a slow runner the state read straight after a tap can still be the old one.
      */
     private fun awaitState(repo: RebuildRepository, condition: (com.rebuild.domain.AppState) -> Boolean) {
         compose.waitUntil(5_000) { condition(repo.state.value) }
