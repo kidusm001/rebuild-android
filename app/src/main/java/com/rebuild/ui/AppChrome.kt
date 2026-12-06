@@ -118,7 +118,8 @@ internal class Chrome(navShownAtStart: Boolean = true) {
     var navAlpha: () -> Float by mutableStateOf({ 1f })
     /**
      * The same for the bar's glass, which is drawn inside the target layer and so already carries that layer's alpha:
-     * 1 where [navAlpha] follows the target, so the glass is never faded twice (page showing through it unblurred).
+     * 1 on a pop back onto the screen with the bar, where [navAlpha] follows that screen's alpha, so the glass isn't faded
+     * twice there (the page showing through it unblurred).
      */
     var navGlassAlpha: () -> Float by mutableStateOf({ 1f })
     /** The navigation overlay takes input only when it is opaque and its route is the target. */
@@ -139,6 +140,8 @@ internal class Chrome(navShownAtStart: Boolean = true) {
     private val beneathNow = derivedStateOf { beneathWhile() }
     /** [navBeneath] for as long as [condition] holds (read live, in any phase). */
     fun navBeneathWhile(condition: () -> Boolean) { beneathWhile = condition }
+    /** The shared bars draw an opaque backing (under a pinned workout dock); the bar stays beneath until it fades. */
+    var barsBacked by mutableStateOf(false)
     /** A predictive-back preview is actively shrinking the top screen, so shared bars drop any dock-colored backing slab. */
     var peeking by mutableStateOf(false)
     /** Transition alpha multiplier for [BottomGlass], preventing Frame-1 slam-on over opaque Workout/Editor screens. */

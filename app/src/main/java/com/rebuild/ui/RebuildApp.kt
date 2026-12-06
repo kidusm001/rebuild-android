@@ -425,6 +425,7 @@ fun RebuildApp(
         }
         val base by androidx.compose.animation.animateColorAsState(targetBase, Motion.colourSpec(), label = "bars-base")
         val paintBarsBacking = !chrome.peeking && base != MaterialTheme.colorScheme.surface
+        SideEffect { chrome.barsBacked = paintBarsBacking }
         // Beside the rail the rail already consumes the Start cutout/bar inset, so shared bars only pad End.
         val barHorizontalInsets = if (wide && showsNav(route)) {
             WindowInsets.safeDrawing.only(WindowInsetsSides.End)
@@ -610,6 +611,30 @@ private fun SetLoggedTick(runner: ActionRunner, state: AppState) {
         haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.Confirm)
         runner.ticked(id)
     }
+}
+
+/**
+ * While the navigation bar must sit beneath the layers ([Chrome.navBeneath]), read live.
+ *
+ * A back preview between a screen with the bar and one without: for as long as it shows. A push or pop between the
+ * two: the whole move, except a pop back onto the screen with the bar, where only the screen leaving (on top) must
+ * cover it, so it ends the frame that layer is fully faded and the bar's opaque backing ([barsBacked], under a
+ * pinned workout dock) has gone. Waiting for the whole move, the slower travel of the screen coming back, left a bare
+ * strip behind the bar and then popped its glass in at once.
+ */
+internal fun navBeneathWhile(
+    pop: Boolean,
+    fade: Boolean,
+    targetShowsNav: Boolean,
+    leavingShowsNav: Boolean?,
+    peekShowsNav: Boolean?,
+    leavingAlpha: (() -> Float)?,
+    barsBacked: () -> Boolean
+): () -> Boolean = when {
+    peekShowsNav != null -> if (peekShowsNav != targetShowsNav) ({ true }) else ({ false })
+    fade || leavingShowsNav == null || leavingShowsNav == targetShowsNav -> ({ false })
+    pop && targetShowsNav && leavingAlpha != null -> ({ leavingAlpha() > 0f || barsBacked() })
+    else -> ({ true })
 }
 
 /** The push or pop itself: the incoming layer's Lateral enter, the outgoing one's Lateral exit, the Chrome shift. */
@@ -953,7 +978,8 @@ private fun AppDestination(
     val navGlassAlpha = remember(plan, leaving, peek) {
         val tShows = showsNav(plan.targetRoute)
         val lShows = leavingRoute?.let(::showsNav)
-        if (peek == null && plan.leaving != null && tShows && lShows == false) ({ 1f }) else navAlpha
+        if (peek == null && plan.move == Move.POP && plan.leaving != null && tShows && lShows == false) ({ 1f })
+        else navAlpha
     }
     val glassTransitionAlpha = remember(plan, leaving, peek) {
         val target = book.motions[plan.target]
@@ -973,18 +999,13 @@ private fun AppDestination(
         }
     }
     val navBeneath: () -> Boolean = remember(plan, leaving, peek) {
-        val tShows = showsNav(plan.targetRoute)
-        val lShows = leavingRoute?.let(::showsNav)
         val out = leaving?.let { book.motions[it] }
-        when {
-            peek != null -> if (peek!!.showsNav != tShows) ({ true }) else ({ false })
-            plan.move == Move.FADE || lShows == null || lShows == tShows -> ({ false })
-            // A pop back onto a screen with the bar: the screen leaving, on top, is the only thing the bar must stay
-            // under. Once it is fully faded the bar and its glass come back above the screen still easing in, rather
-            // than staying hidden behind a bare strip until that slower travel ends and then appearing at once.
-            plan.move == Move.POP && tShows && out != null -> ({ out.alpha.value > 0f })
-            else -> ({ true })
-        }
+        navBeneathWhile(
+            pop = plan.move == Move.POP, fade = plan.move == Move.FADE,
+            targetShowsNav = showsNav(plan.targetRoute), leavingShowsNav = leavingRoute?.let(::showsNav),
+            peekShowsNav = peek?.showsNav, leavingAlpha = out?.let { o -> { o.alpha.value } },
+            barsBacked = { chrome.barsBacked }
+        )
     }
     SideEffect {
         val tShows = showsNav(plan.targetRoute)
