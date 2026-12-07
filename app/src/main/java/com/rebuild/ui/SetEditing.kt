@@ -559,20 +559,17 @@ internal fun CustomExerciseDialog(
                 if (measure == null) {
                     Column(Modifier.selectableGroup().testTag("custom-measure")) {
                         RadioRow("Sets of reps", how == Measure.REPS, { chooseMeasure(Measure.REPS) },
-                            supporting = "Reps with a load, like most strength exercises", index = 0, count = 4)
+                            supporting = "Reps and weight", index = 0, count = 4)
                         RadioRow("Timed sets", how == Measure.TIMED, { chooseMeasure(Measure.TIMED) },
-                            supporting = "Holds such as a plank: each set's time, with a load if it has one", index = 1, count = 4)
+                            supporting = "Holds such as planks", index = 1, count = 4)
                         RadioRow("Distance sets", how == Measure.DISTANCE, { chooseMeasure(Measure.DISTANCE) },
-                            supporting = "Carries and sled pushes: each set's distance, with its time and load if wanted",
-                            index = 2, count = 4)
+                            supporting = "Carries and sled pushes", index = 2, count = 4)
                         RadioRow("Cardio", how == Measure.CARDIO, { chooseMeasure(Measure.CARDIO) },
-                            supporting = "Running, cycling or rowing: time, distance or both, never a load", index = 3, count = 4)
+                            supporting = "Time, distance, or both", index = 3, count = 4)
                     }
-                    Text("How it is measured can't change later, so its records keep their meaning.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    Text("${customMeasureTitle(measure)}, like the exercise it replaces.",
-                        style = MaterialTheme.typography.bodyMedium)
+                    Text("${customMeasureTitle(measure)}, matching the exercise it replaces.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 // Muscle first: it decides which swaps offer this exercise, and arrives filled in from a plan slot.
                 Column(Modifier.bringIntoViewRequester(metadataBounds)) {
@@ -595,31 +592,28 @@ internal fun CustomExerciseDialog(
                     ErrorText(metadataError)
                 }
                 if (how == Measure.CARDIO) Text(
-                    "Bodyweight for running or walking outdoors; Machine for a treadmill, bike or rower.",
+                    "Use Bodyweight for outdoors, or Machine for treadmill, bike or rower.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (how != Measure.CARDIO) {
                     Text("How is it loaded?", style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(top = 8.dp))
+                        modifier = Modifier.padding(top = 6.dp))
                     Column(Modifier.selectableGroup()) {
                         RadioRow("External weight", loading == LoadingType.EXTERNAL, { chooseLoading(LoadingType.EXTERNAL) },
-                            supporting = "Kg, or plates for a cable or stack machine", index = 0, count = 3)
+                            supporting = "Barbell, dumbbell, cable, or machine", index = 0, count = 3)
                         RadioRow("Bodyweight", loading == LoadingType.BODYWEIGHT, { chooseLoading(LoadingType.BODYWEIGHT) },
-                            supporting = if (how == Measure.REPS) {
-                                "Reps only; add a separate external exercise for weighted versions"
-                            } else "No weight recorded; add a separate external exercise for weighted versions",
+                            supporting = if (how == Measure.REPS) "Reps only" else "No weight recorded",
                             index = 1, count = 3)
                         RadioRow("Assisted", loading == LoadingType.ASSISTANCE, { chooseLoading(LoadingType.ASSISTANCE) },
-                            supporting = "Log the assistance kg; less assistance is harder", index = 2, count = 3)
+                            supporting = "Assistance weight; less is harder", index = 2, count = 3)
                     }
-                    Text("Each loading type keeps its own history, so results stay comparable.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (how != Measure.CARDIO && loading == LoadingType.EXTERNAL && equipment == Equipment.DUMBBELL) CheckRow(
-                    "kg per dumbbell", perDumbbell, { perDumbbell = it },
-                    supporting = "Log the weight of one dumbbell"
+                    "Weight per dumbbell", perDumbbell, { perDumbbell = it },
+                    supporting = "Log one dumbbell at a time",
+                    tonal = true
                 )
                 if (how != Measure.CARDIO && loading == LoadingType.EXTERNAL && (equipment == Equipment.CABLE || equipment == Equipment.STACK_MACHINE)) Text(
-                    "Cable and Stack machine can log plates per stack. Choose them only for a real pin-loaded stack.",
+                    "Cable and Stack machine also allow logging plates per stack.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 ErrorText(error)
             }
@@ -827,63 +821,77 @@ internal fun TargetEditorFields(
     /** Section heading for the exercise picker (e.g. a slot's own muscle label like "Side delts"). */
     exerciseLabel: String = "Exercise",
     marked: Set<String> = emptySet(),
-    markedLabel: String = "in this workout"
+    markedLabel: String = "in this workout",
+    /** Put Sets and rest at the top when a dedicated Switch exercise sheet already exists alongside this dialog. */
+    setsFirst: Boolean = false
 ) {
     val scheme = MaterialTheme.colorScheme
-    SwapChoiceSection(
-        env = env,
-        options = options,
-        swapGroups = swapGroups,
-        currentId = currentId,
-        selectedId = selectedId,
-        onSelect = onSelect,
-        swapLocked = swapLocked,
-        measure = measure,
-        swapMuscle = swapMuscle,
-        exerciseLabel = exerciseLabel,
-        marked = marked,
-        markedLabel = markedLabel
-    )
-    Spacer(Modifier.height(8.dp))
-    EditorSection(if (measure == Measure.CARDIO) "Rest" else "Sets and rest")
-    val restLabel = if (measure == Measure.CARDIO) "Rest when you start one" else "Rest between sets"
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        // Cardio has a total time or distance instead of sets.
-        val last = if (measure != Measure.CARDIO) 1 else 0
-        if (measure != Measure.CARDIO) {
-            SetsRow(
-                when (measure) {
-                    Measure.TIMED -> "Timed sets"
-                    Measure.DISTANCE -> "Distance sets"
-                    else -> "Working sets"
-                },
-                sets, onSets,
-                note = baselineSets?.let { "Baseline $it" + (upperSets?.let { u -> " · up to $u is optional, not a target" } ?: "") },
-                shape = groupShape(0, last)
-            )
-        }
-        RestRow(rest, onRest, restLabel, groupShape(last, last), Modifier.testTag("exercise-rest"))
+    @Composable fun ExerciseSection() {
+        SwapChoiceSection(
+            env = env,
+            options = options,
+            swapGroups = swapGroups,
+            currentId = currentId,
+            selectedId = selectedId,
+            onSelect = onSelect,
+            swapLocked = swapLocked,
+            measure = measure,
+            swapMuscle = swapMuscle,
+            exerciseLabel = exerciseLabel,
+            marked = marked,
+            markedLabel = markedLabel
+        )
     }
-    androidx.compose.animation.AnimatedVisibility(
-        visible = upperSets != null && sets > upperSets,
-        enter = com.rebuild.ui.theme.Motion.expand(),
-        exit = com.rebuild.ui.theme.Motion.collapse()
-    ) {
-        // Advisory, not an error: a neutral note with the choice inside it, never the alarm red.
-        Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(tonalFill())
-                .semantics { liveRegion = LiveRegionMode.Polite }
-                .padding(start = 16.dp, end = 16.dp, top = 14.dp)
-        ) {
-            Text("Above the advisory upper", style = MaterialTheme.typography.titleSmall, color = accentText())
-            Text(
-                "$sets sets is more than the optional upper of ${upperSets ?: 0}. More volume isn't needed for progress " +
-                    "and adds fatigue.",
-                style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-            CheckRow("I understand: allow $sets sets", allowAboveCap, onAllowAboveCap, modifier = Modifier.testTag("allow-above-cap"))
+    @Composable fun SetsAndRestSection() {
+        EditorSection(if (measure == Measure.CARDIO) "Rest" else "Sets and rest")
+        val restLabel = if (measure == Measure.CARDIO) "Rest when you start one" else "Rest between sets"
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            // Cardio has a total time or distance instead of sets.
+            val last = if (measure != Measure.CARDIO) 1 else 0
+            if (measure != Measure.CARDIO) {
+                SetsRow(
+                    when (measure) {
+                        Measure.TIMED -> "Timed sets"
+                        Measure.DISTANCE -> "Distance sets"
+                        else -> "Working sets"
+                    },
+                    sets, onSets,
+                    note = baselineSets?.let { "Baseline $it" + (upperSets?.let { u -> " · advisory max $u" } ?: "") },
+                    shape = groupShape(0, last)
+                )
+            }
+            RestRow(rest, onRest, restLabel, groupShape(last, last), Modifier.testTag("exercise-rest"))
         }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = upperSets != null && sets > upperSets,
+            enter = com.rebuild.ui.theme.Motion.expand(),
+            exit = com.rebuild.ui.theme.Motion.collapse()
+        ) {
+            // Advisory, not an error: a neutral note with the choice inside it, never the alarm red.
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(tonalFill())
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+                    .padding(start = 16.dp, end = 16.dp, top = 14.dp)
+            ) {
+                Text("Above the advisory upper", style = MaterialTheme.typography.titleSmall, color = accentText())
+                Text(
+                    "$sets sets is more than the optional upper of ${upperSets ?: 0}. More volume isn't needed for progress " +
+                        "and adds fatigue.",
+                    style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                CheckRow("I understand: allow $sets sets", allowAboveCap, onAllowAboveCap, modifier = Modifier.testTag("allow-above-cap"))
+            }
+        }
+    }
+    if (setsFirst) {
+        SetsAndRestSection()
+        Spacer(Modifier.height(8.dp))
+        ExerciseSection()
+    } else {
+        ExerciseSection()
+        Spacer(Modifier.height(8.dp))
+        SetsAndRestSection()
     }
 }
 

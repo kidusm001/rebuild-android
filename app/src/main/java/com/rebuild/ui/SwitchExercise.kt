@@ -207,6 +207,7 @@ internal fun SwitchExerciseSheet(
                         checked = saveToPlan,
                         onCheckedChange = { saveToPlan = it },
                         supporting = "Updates your ${phaseShort(workout.phase)} plan too",
+                        tonal = true,
                         modifier = Modifier.testTag("switch-save-to-plan")
                     )
                 } else {

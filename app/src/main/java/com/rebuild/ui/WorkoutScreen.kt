@@ -51,6 +51,7 @@ import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -245,7 +246,12 @@ internal fun WorkoutScreen(
             IconButton(onClick = { menuOpen = true }) {
                 RebuildIcon(R.drawable.ic_ellipsis_vertical, contentDescription = "More workout actions")
             }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                shape = MaterialTheme.shapes.medium,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            ) {
                 DropdownMenuItem(
                     text = { Text(if (workout.notes.isBlank()) "Add workout note" else "Workout note") },
                     leadingIcon = { RebuildIcon(R.drawable.ic_notebook_pen, contentDescription = null) },
@@ -257,6 +263,7 @@ internal fun WorkoutScreen(
                 )
                 DropdownMenuItem(
                     text = { Text("Add exercise") },
+                    leadingIcon = { RebuildIcon(R.drawable.ic_plus, contentDescription = null) },
                     enabled = !env.runner.looksBusy(),
                     onClick = {
                         menuOpen = false
@@ -267,6 +274,7 @@ internal fun WorkoutScreen(
                 )
                 if (workout.exercises.size >= 2) DropdownMenuItem(
                     text = { Text("Reorder exercises") },
+                    leadingIcon = { RebuildIcon(R.drawable.ic_arrow_down, contentDescription = null) },
                     onClick = {
                         menuOpen = false
                         reordering = true
@@ -274,7 +282,10 @@ internal fun WorkoutScreen(
                     modifier = Modifier.testTag("menu-reorder")
                 )
                 DropdownMenuItem(
-                    text = { Text("Discard workout") },
+                    text = { Text("Discard workout", color = MaterialTheme.colorScheme.error) },
+                    leadingIcon = {
+                        RebuildIcon(R.drawable.ic_x, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                    },
                     onClick = {
                         menuOpen = false
                         discarding = true
@@ -1313,9 +1324,15 @@ private fun ExerciseFocus(
     }
     if (choosingUnit) AdaptiveDialog(
         onDismissRequest = { choosingUnit = false },
-        title = { Text("Load unit · ${exercise.name}") },
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Load unit")
+                Text(exercise.name, style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val choices = env.state.loadUnitChoices(workout.id, we.id)
                 LoadUnitSelector(we.entryLoadUnit, choices, enabled = !env.runner.looksBusy()) { unit ->
                     unitError = null
@@ -1324,15 +1341,16 @@ private fun ExerciseFocus(
                     }
                 }
                 Text((if (exercise.loading == LoadingType.EXTERNAL && !exercise.perDumbbell)
-                        "Enter the total load lifted, bar included. " else "") +
-                        "Your next sets use it, and it's remembered for this exercise. Logged sets keep their own unit.",
+                        "Total load, bar included. " else "") +
+                        "Used for future sets of this exercise; logged sets keep their unit.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (LoadUnit.PLATES in choices) Text(PLATES_HELP, style = MaterialTheme.typography.bodySmall)
+                if (LoadUnit.PLATES in choices) Text(PLATES_HELP, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 ErrorText(unitError)
             }
         },
-        confirmButton = { TextButton(onClick = { choosingUnit = false }) { Text("Done") } },
-        dismissButton = {}
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = { choosingUnit = false }) { Text("Done") } }
     )
 }
 
@@ -1509,12 +1527,14 @@ private fun AdjustTodayDialog(env: AppEnv, workout: Workout, we: WorkoutExercise
                     swapMuscle = (slot?.exerciseFor(gear)?.let(env::exercise) ?: we.exercise).primaryMuscle,
                     swapGroups = swapGroups,
                     currentId = we.exercise.id,
-                    marked = otherIds
+                    marked = otherIds,
+                    setsFirst = true
                 )
                 if (planSource != null) {
                     CheckRow(
                         "Also save to plan", saveToPlan, { saveToPlan = it },
                         supporting = "Use these settings for future ${phaseShort(workout.phase)} workouts",
+                        tonal = true,
                         modifier = Modifier.testTag("save-to-plan")
                     )
                 } else {
@@ -1623,7 +1643,7 @@ internal fun FinishWorkoutDialog(
                         "Finish and save this workout?" else "All target working sets are logged. Finish and save this workout?"
                 )
                 // What was done comes first; what's short is one tap away, never a list of failures up front.
-                else -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                else -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         listOfNotNull(
                             countLabel(total, "working set").takeIf { total > 0 || effortCounts(workout).isEmpty() },
@@ -1632,19 +1652,80 @@ internal fun FinishWorkoutDialog(
                         modifier = Modifier.testTag("finish-partial-summary")
                     )
                     var showShort by rememberSaveable(workout.id) { mutableStateOf(false) }
-                    SecondaryButton(
-                        onClick = { showShort = !showShort },
-                        icon = if (showShort) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right,
-                        modifier = Modifier.testTag("finish-short-toggle")
-                    ) { Text("Below today's target (${short.size})") }
-                    if (showShort) Text(
-                        short.joinToString("\n") {
-                            "${it.exercise.name}: ${it.progressAtFinish()}" + if (it.skipped) " (skipped)" else ""
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("finish-short-list")
-                    )
+                    val scheme = MaterialTheme.colorScheme
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(if (showShort) groupShape(0, 1) else groupShape(0, 0))
+                                .background(tonalFill())
+                                .clickable(role = Role.Button) { showShort = !showShort }
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag("finish-short-toggle"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                "Below today's target (${short.size})",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = scheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Chevron(showShort, tint = scheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        }
+                        AnimatedVisibility(showShort, enter = Motion.expand(), exit = Motion.collapse()) {
+                            val stacked = LocalDensity.current.fontScale > 1.3f
+                            Column(
+                                Modifier
+                                    .padding(top = 2.dp)
+                                    .fillMaxWidth()
+                                    .clip(groupShape(1, 1))
+                                    .background(tonalFill())
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .testTag("finish-short-list"),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                short.forEach { item ->
+                                    val progress = item.progressAtFinish() + if (item.skipped) " · skipped" else ""
+                                    val spoken = "${item.exercise.name}: ${item.progressAtFinish()}" +
+                                        if (item.skipped) " (skipped)" else ""
+                                    if (stacked) {
+                                        Column(
+                                            Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = spoken }
+                                        ) {
+                                            Text(item.exercise.name, style = MaterialTheme.typography.bodySmall,
+                                                color = scheme.onSurface)
+                                            Text(progress,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                                color = scheme.onSurfaceVariant)
+                                        }
+                                    } else {
+                                        Row(
+                                            Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = spoken },
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                item.exercise.name,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = scheme.onSurface,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                progress,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                                color = scheme.onSurfaceVariant,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if (openSets.isNotEmpty()) Text(
@@ -1666,15 +1747,17 @@ internal fun FinishWorkoutDialog(
                     "Discard the stopwatch's effort", discardWatch, { discardWatch = it },
                     enabled = !busy,
                     supporting = "Its time isn't saved anywhere.",
+                    tonal = true,
                     modifier = Modifier.testTag("finish-discard-stopwatch")
                 )
             }
             if (offerCredit) {
                 CheckRow(
-                    "Count toward the ${weekOf(workout.weekStart())}",
+                    "Count toward the week of ${shortDate(workout.weekStart()).replace(' ', '\u00A0')}",
                     countForWeek, { countForWeek = it },
                     enabled = !busy,
                     supporting = "You can change this later in History",
+                    tonal = true,
                     modifier = Modifier.testTag("count-for-week")
                 )
             }

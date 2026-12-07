@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -227,22 +226,32 @@ internal fun ReorderDialog(env: AppEnv, workout: Workout, onDismiss: () -> Unit)
     }
     AdaptiveDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Reorder exercises") },
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Reorder exercises")
+                Text("Changes order for today only.", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Tip: during a workout, hold an exercise at the top and drag it to move it, or hold and let go for more.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Column(Modifier.testTag("reorder-list")) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val last = workout.exercises.lastIndex
+                Column(Modifier.testTag("reorder-list"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     workout.exercises.forEachIndexed { index, we ->
-                        if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         Row(
-                            Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("reorder-row-$index"),
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .clip(groupShape(index, last))
+                                .background(tonalFill())
+                                .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                                .testTag("reorder-row-$index"),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             OrderBadge(index + 1)
-                            Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                                Text(we.exercise.name, style = MaterialTheme.typography.bodyLarge, maxLines = 2,
+                            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                Text(we.exercise.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
                                     overflow = TextOverflow.Ellipsis)
                                 val status = when {
                                     we.optional && !workout.extra -> "Added today"
@@ -267,7 +276,8 @@ internal fun ReorderDialog(env: AppEnv, workout: Workout, onDismiss: () -> Unit)
                 ErrorText(error)
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss, modifier = Modifier.testTag("reorder-done")) { Text("Done") } }
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.testTag("reorder-done")) { Text("Done") } }
     )
 }
 
@@ -329,15 +339,18 @@ internal fun GoalFields(
 @Composable
 internal fun PerLegChoice(known: Boolean?, perLeg: Boolean, lockedBecause: String?, onChange: (Boolean) -> Unit) {
     when {
-        known == true -> Text("Reps are counted per leg, as in your plan.", style = MaterialTheme.typography.bodyMedium)
+        known == true -> Text("Reps are counted per leg, as in your plan.", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
         known == false -> Unit
         lockedBecause != null -> Text(
             "Reps are counted ${if (perLeg) "per leg" else "as a total"}, $lockedBecause",
-            style = MaterialTheme.typography.bodyMedium
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         else -> CheckRow(
             "Count reps per leg", perLeg, onChange,
-            supporting = "For one-leg exercises logged per side. Rebuild never converts reps.",
+            supporting = "One-leg exercises logged per side",
+            tonal = true,
             modifier = Modifier.testTag("goal-per-leg")
         )
     }
@@ -392,7 +405,13 @@ internal fun EntryGoalDialog(env: AppEnv, workout: Workout, we: WorkoutExercise,
 
     AdaptiveDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Goal and rest · ${we.exercise.name}") },
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Goal and rest")
+                Text(we.exercise.name, style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
         text = {
             val hint = restHint(suggestion.seconds, suggestion.source.label)
             if (measure == Measure.REPS) {
@@ -495,9 +514,14 @@ internal fun PlanAdditionDialog(
 
     AdaptiveDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (existing != null) "$name · ${template.name}" else "Add to ${template.name}") },
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(if (existing != null) "Edit in ${template.name}" else "Add to ${template.name}")
+                Text(name, style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
         text = {
-            if (existing == null) Text(name, style = MaterialTheme.typography.titleMedium)
             if (existing != null) {
                 SwapChoiceSection(
                     env = env,
@@ -704,37 +728,44 @@ internal fun EntryOptions(
             .background(MaterialTheme.colorScheme.surfaceContainerLowest)
             .padding(horizontal = 16.dp, vertical = 12.dp).then(if (tag != null) Modifier.testTag(tag) else Modifier)
     )
-    @Composable fun Option(@DrawableRes icon: Int, label: String, tag: String? = null, onClick: () -> Unit) =
-        GroupedActionRow(onClick = onClick, icon = icon, index = 1, lastIndex = 2, enabled = !busy,
-            modifier = Modifier.padding(top = 2.dp).then(if (tag != null) Modifier.testTag(tag) else Modifier)) {
-            Text(label, modifier = Modifier.weight(1f))
+    @Composable fun Option(
+        @DrawableRes icon: Int,
+        label: String,
+        tag: String? = null,
+        supporting: String? = null,
+        onClick: () -> Unit
+    ) = GroupedActionRow(onClick = onClick, icon = icon, index = 1, lastIndex = 2, enabled = !busy,
+        modifier = Modifier.padding(top = 2.dp).then(if (tag != null) Modifier.testTag(tag) else Modifier)) {
+        Column(Modifier.weight(1f)) {
+            Text(label)
+            if (supporting != null) Text(supporting, style = MaterialTheme.typography.bodySmall, color = muted)
         }
+    }
     if (!we.optional) {
-        Note((we.baselineSets?.let { "Baseline ${countLabel(it, "set")}" } ?: "Your own exercise in this routine") +
-            (we.upperSets?.let { " · advisory upper $it (not a target)" } ?: "") +
-            if (we.exercise.measure == Measure.REPS) "" else ". ${restSentence(we)}")
+        val adjustSupporting = (we.baselineSets?.let { "Baseline ${countLabel(it, "set")}" } ?: "Your own exercise in this routine") +
+            (we.upperSets?.let { " · advisory max $it" } ?: "") +
+            if (we.exercise.measure == Measure.REPS) "" else " · ${restSentence(we).trimEnd('.')}"
         Option(R.drawable.ic_refresh_cw, "Switch exercise", "switch-exercise", onClick = onSwitch)
-        Option(R.drawable.ic_pencil, "Adjust today", onClick = onAdjust)
+        Option(R.drawable.ic_pencil, "Adjust today", supporting = adjustSupporting, onClick = onAdjust)
         when {
             we.skipped -> Option(R.drawable.ic_undo_2, "Undo skip", "undo-skip-option") { skip(false) }
             we.belowTarget() && we.openGroup() != null ->
-                Note("Finish the ${we.openGroup()!!.method.title.lowercase()} in progress before skipping this exercise.")
+                Note("Finish the ${we.openGroup()!!.method.title.lowercase()} in progress before skipping.")
             we.belowTarget() && env.state.stopwatch.timesEntry(workout, we) ->
-                Note("Log or discard the stopwatch's effort before skipping this exercise. Its time is kept until then.")
+                Note("Log or discard the stopwatch's effort before skipping.")
             we.belowTarget() -> Option(R.drawable.ic_skip_forward, "Skip today · target stays", "skip-today") { skip(true) }
         }
     } else {
-        Note(if (workout.extra) "No target unless you set a goal. ${restSentence(we)}"
-            else "Added today · optional. " + restSentence(we))
+        val goalSupporting = if (workout.extra) restSentence(we).trimEnd('.') else "Optional · ${restSentence(we).trimEnd('.')}"
         Option(R.drawable.ic_refresh_cw, "Switch exercise", "switch-exercise", onClick = onSwitch)
-        Option(R.drawable.ic_pencil, "Goal and rest", "edit-goal", onEditGoal)
+        Option(R.drawable.ic_pencil, "Goal and rest", "edit-goal", supporting = goalSupporting, onClick = onEditGoal)
         // Only an occurrence still on its phase's week has future workouts to save to.
         val template = env.state.scheduledRoutine(workout.phase, workout.templateId)
         if (template != null) {
             if (env.state.inPlan(template, workout.phase, we.exercise.id)) Note("In your ${template.name} plan", "addition-in-plan")
-            else Option(R.drawable.ic_clipboard_list, "Save to ${template.name} plan…", "save-addition", onSaveToPlan)
+            else Option(R.drawable.ic_clipboard_list, "Save to ${template.name} plan…", "save-addition", onClick = onSaveToPlan)
         }
-        Option(R.drawable.ic_x, "Remove from this workout", "remove-entry", onRemove)
+        Option(R.drawable.ic_x, "Remove from this workout", "remove-entry", onClick = onRemove)
     }
     ErrorText(error)
 }
@@ -745,20 +776,45 @@ internal fun EntryOptions(
  */
 @Composable
 internal fun PerLegQuestionDialog(name: String, onDismiss: () -> Unit, onAnswer: (Boolean) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    @Composable fun Choice(title: String, supporting: String, index: Int, tag: String, onClick: () -> Unit) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .clip(groupShape(index, 1))
+                .background(tonalFill())
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .testTag(tag),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface)
+                Text(supporting, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+            }
+        }
+    }
     AdaptiveDialog(
         onDismissRequest = onDismiss,
-        title = { Text("How do you count $name reps?") },
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("How do you count reps?")
+                Text(name, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+            }
+        },
         text = {
-            Text(
-                "Rebuild keeps reps exactly as you enter them and compares them only with sets counted the same way.",
-                style = MaterialTheme.typography.bodyMedium
-            )
-            Column {
-                ListRow("Per leg", supporting = "10 means 10 reps on each leg", onClick = { onAnswer(true) },
-                    modifier = Modifier.testTag("per-leg-yes"))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                ListRow("Not per leg", supporting = "One plain rep count, as for squats and presses",
-                    onClick = { onAnswer(false) }, modifier = Modifier.testTag("per-leg-no"))
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Sets are kept as entered and only compared with sets counted the same way.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Choice("Per leg", "10 means 10 reps on each leg", 0, "per-leg-yes") { onAnswer(true) }
+                    Choice("Not per leg", "One plain rep count", 1, "per-leg-no") { onAnswer(false) }
+                }
             }
         },
         confirmButton = {},
@@ -770,6 +826,7 @@ internal fun PerLegQuestionDialog(name: String, onDismiss: () -> Unit, onAnswer:
 @Composable
 internal fun AddSetsDialog(env: AppEnv, exerciseId: String, onDismiss: () -> Unit, onAdd: (Int?) -> Unit) {
     val name = env.exercise(exerciseId)?.name ?: exerciseId
+    val scheme = MaterialTheme.colorScheme
     // Last time's count of working sets for it, else three.
     val last = env.state.workouts.filter { it.finishedAt != null }.sortedByDescending { it.startedAt }.asSequence()
         .flatMap { it.exercises.asSequence() }
@@ -777,21 +834,50 @@ internal fun AddSetsDialog(env: AppEnv, exerciseId: String, onDismiss: () -> Uni
     var sets by rememberSaveable(exerciseId) { mutableIntStateOf((last ?: 3).coerceIn(ADD_SETS_RANGE)) }
     AdaptiveDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add $name") },
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Add exercise")
+                Text(name, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+            }
+        },
         text = {
-            Stepper("Working sets", sets, ADD_SETS_RANGE, { sets = it }, Modifier.testTag("add-sets"))
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(groupShape(0, 1))
+                        .background(tonalFill())
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Stepper("Working sets", sets, ADD_SETS_RANGE, { sets = it }, Modifier.testTag("add-sets"))
+                }
+                val dim = if (env.runner.busy) 0.38f else 1f
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .clip(groupShape(1, 1))
+                        .background(tonalFill())
+                        .clickable(enabled = !env.runner.busy, role = Role.Button) { onAdd(null) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .testTag("add-sets-none"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("No goal", style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface.copy(alpha = dim))
+                        Text("Log sets without a target count", style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant.copy(alpha = dim))
+                    }
+                }
+            }
         },
         confirmButton = {
             TextButton(onClick = { onAdd(sets) }, enabled = !env.runner.busy, modifier = Modifier.testTag("add-sets-confirm")) {
                 Text("Add")
             }
         },
-        // Adding without a goal stays one tap: an added exercise never needs a target.
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
-            TextButton(onClick = { onAdd(null) }, enabled = !env.runner.busy, modifier = Modifier.testTag("add-sets-none")) {
-                Text("No goal")
-            }
         }
     )
 }
