@@ -115,10 +115,18 @@ class SetGroupsDeviceTest {
         // A drop is part of the set just logged: never a set of its own, so the menu offers no "Drop set".
         openSetTypeMenu()
         rule.onNodeWithTag("set-type-drop").assertDoesNotExist()
-        rule.onNodeWithTag("set-type-add-drop").assertTextContains("Add drop to set 1", substring = true).performClick()
+        rule.onNodeWithTag("set-type-add-drop").assertTextContains("Drop on set 1", substring = true).performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("log-set").assertTextEquals("Log drop")
+        rule.onNodeWithTag("pending-drop-line", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        rule.onNode(hasTestTag("set-row") and hasContentDescription("Adding a drop.", substring = true)).assertIsDisplayed()
         logEntry(repo, "30", "8")
+        // After logging a drop, the dock returns immediately to the next set (prefilled from set 1's main load),
+        // and the left Drop toggle chip lets you add a second drop in one tap.
+        rule.onNodeWithTag("log-set").assertTextEquals("Log set")
+        assertEquals("40", text("entry-kg"))
+        clickWhenEnabled("entry-drop")
+        rule.onNodeWithTag("log-set").assertTextEquals("Log drop")
         logEntry(repo, "20", "6")
         val group = row(repo).setGroups.single()
         assertEquals(SetMethod.DROP, group.method)
@@ -131,10 +139,8 @@ class SetGroupsDeviceTest {
 
         // Plates per stack: a set and its drop, in plates.
         switchUnit(LoadUnit.PLATES)
-        openSetTypeMenu()
-        rule.onNodeWithTag("set-type-normal").performClick()
         logEntry(repo, "8", "10", "entry-plates")
-        chooseType("add-drop")
+        clickWhenEnabled("entry-drop")
         logEntry(repo, "6", "8", "entry-plates")
         val platesGroup = row(repo).setGroups[1]
         val platesStages = row(repo).stages(platesGroup.id)
@@ -210,14 +216,15 @@ class SetGroupsDeviceTest {
         assertEquals(1, row(repo).workingCount())
         assertEquals(timer, repo.state.value.restTimer)
 
-        rule.onNodeWithTag("group-method-rest_pause").performScrollTo().performClick()
+        // Type switch and delete both live in the title menu, keeping the dialog body calm.
+        rule.onNodeWithTag("group-more").performClick()
+        rule.onNodeWithTag("group-method-rest_pause").performClick()
         rule.waitUntil(5_000) { row(repo).setGroups.single().method == SetMethod.REST_PAUSE }
         assertEquals(before.map { it.id } + row(repo).sets.last().id, row(repo).sets.map { it.id })
 
-        // Delete lives in the title menu, away from the confirm.
         rule.onNodeWithTag("group-more").performClick()
-        rule.onNodeWithText("Delete this set").performClick()
-        rule.onNodeWithText("Delete set").performClick()
+        rule.onNodeWithTag("group-delete").performClick()
+        rule.onNodeWithTag("confirm-button").performClick()
         rule.waitUntil(5_000) { row(repo).sets.isEmpty() }
         assertTrue(row(repo).setGroups.isEmpty())
         rule.onNodeWithTag("group-row").assertDoesNotExist()
@@ -384,21 +391,34 @@ class SetGroupsDeviceTest {
         rule.onNodeWithTag("start-suggested").performScrollTo().assertTextContains("Start Lower A")
     }
 
-    @Test fun dropsAfterTheTargetNeverCountOrWarnAndTheNextEntryStaysADrop() {
+    @Test fun dropsMidExerciseAndAfterTargetReturnCleanlyWithoutTrapping() {
         val repo = FakeRepository(seedState(Phase.INTRO_TWO))
         rule.setContent { RebuildApp(repo, FakePlatform(), clock = { FIXED_NOW }) }
         rule.onNodeWithTag("start-scheduled").performClick()
         val target = requireNotNull(row(repo).targetSets)
-        repeat(target) { logEntry(repo, "40", "${10 - it}") }
-        rule.onNodeWithTag("working-count").assert(hasContentDescription("Working sets: $target of $target", substring = true))
-        // The target-done panel's own button, the way it's used after the last set.
-        rule.onNodeWithText("Add drop to set $target").performScrollTo().performClick()
-        rule.waitForIdle()
-        logEntry(repo, "30", "6")
-        // The next entry is still a drop, with empty fields: a second drop never becomes a new set.
+        // Mid-exercise drop on set 1 of 2: toggling Drop on shows the pending drop line and untoggling restores prefill.
+        logEntry(repo, "40", "10")
+        clickWhenEnabled("entry-drop")
         rule.onNodeWithTag("log-set").assertTextEquals("Log drop")
+        rule.onNodeWithTag("entry-context").assertTextContains("Drop on set 1 · from 40", substring = true)
+        rule.onNodeWithTag("pending-drop-line", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        rule.onNode(hasTestTag("set-row") and hasContentDescription("Adding a drop.", substring = true)).assertIsDisplayed()
         assertEquals("", text("entry-kg"))
-        assertEquals("", text("entry-reps"))
+        clickWhenEnabled("entry-drop")
+        rule.onNodeWithTag("log-set").assertTextEquals("Log set")
+        assertEquals("40", text("entry-kg"))
+        assertEquals("10", text("entry-reps"))
+
+        // Log the remaining set to reach Target done, then add two drops from TargetMetPanel.
+        repeat(target - 1) { logEntry(repo, "40", "${9 - it}") }
+        rule.onNodeWithTag("working-count").assert(hasContentDescription("Working sets: $target of $target", substring = true))
+        rule.onNodeWithTag("drop-set").performScrollTo().assertTextEquals("Add drop").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("log-set").assertTextEquals("Log drop")
+        logEntry(repo, "30", "6")
+        // After logging a drop past target, Target done returns immediately; Add drop is one tap for a second drop.
+        rule.onNodeWithTag("drop-set").performScrollTo().performClick()
+        rule.waitForIdle()
         logEntry(repo, "20", "5")
         assertEquals(listOf(30.0, 20.0), (row(repo).workEntries().last() as WorkEntry.Group).followUps.map { it.kg })
         assertEquals(target, row(repo).workingCount())
@@ -406,6 +426,52 @@ class SetGroupsDeviceTest {
         rule.onNode(hasText("Above the advisory upper", substring = true)).assertDoesNotExist()
         rule.onNode(hasText("extra", substring = true) and hasAnyAncestor(hasTestTag("group-row"))).assertDoesNotExist()
         rule.onNode(hasTestTag("group-row") and hasContentDescription("Set $target: 40 kg ×", substring = true)).assertExists()
+    }
+
+    @Test fun aPlainSetCanAddADropOrMoveIntoThePreviousSetFromEditDialog() {
+        val repo = FakeRepository(seedState(Phase.INTRO_TWO))
+        runBlocking {
+            repo.execute(Action.StartWorkout("upper-a", FIXED_NOW - 3_600_000))
+            val w = repo.state.value.activeWorkout!!
+            val we = w.exercises.first()
+            repo.execute(Action.SaveSet(w.id, we.id, "s1", 40.0, 10, null, false, FIXED_NOW - 3_500_000))
+            repo.execute(Action.SaveSet(w.id, we.id, "s2", 40.0, 9, null, false, FIXED_NOW - 3_400_000))
+            // Mistakenly logged a drop as a third normal working set.
+            repo.execute(Action.SaveSet(w.id, we.id, "s3", 30.0, 7, null, false, FIXED_NOW - 3_300_000))
+        }
+        rule.setContent { RebuildApp(repo, FakePlatform(), clock = { FIXED_NOW }) }
+        rule.onNodeWithText("Resume workout").performClick()
+        rule.onNodeWithTag("exercise-chip-0").performClick()
+        // Move mistaken plain set 3 into set 2 as a drop.
+        rule.onNode(hasTestTag("set-row") and hasContentDescription("Set 3:", substring = true)).performScrollTo().performClick()
+        rule.onNodeWithTag("set-edit-more").performClick()
+        rule.onNodeWithTag("set-edit-join-drop").performClick()
+        rule.waitUntil(5_000) { row(repo).workingCount() == 2 }
+        rule.onNode(hasTestTag("group-row") and hasContentDescription(
+            "Set 2: 40 kg × 9, with 1 drop: 30 kg × 7.", substring = true)).assertExists()
+
+        // Add a missed drop onto earlier plain set 1.
+        rule.onNode(hasTestTag("set-row") and hasContentDescription("Set 1:", substring = true)).performScrollTo().performClick()
+        rule.onNodeWithTag("set-edit-more").performClick()
+        rule.onNodeWithTag("set-edit-add-drop").performClick()
+        rule.onNodeWithTag("edit-kg").performTextReplacement("25")
+        rule.onNodeWithTag("edit-reps").performTextReplacement("8")
+        rule.onNodeWithText("Save", substring = false).performClick()
+        rule.waitUntil(5_000) { row(repo).sets.size == 4 }
+        rule.onNode(hasTestTag("group-row") and hasContentDescription(
+            "Set 1: 40 kg × 10, with 1 drop: 25 kg × 8.", substring = true)).assertExists()
+
+        // Delete a plain set via the edit dialog's more menu.
+        runBlocking {
+            val w = repo.state.value.activeWorkout!!
+            repo.execute(Action.SaveSet(w.id, w.exercises.first().id, "s4-del", 35.0, 8, null, false, FIXED_NOW - 3_200_000))
+        }
+        rule.waitUntil(5_000) { row(repo).sets.size == 5 }
+        rule.onNode(hasTestTag("set-row") and hasContentDescription("Set 3:", substring = true)).performScrollTo().performClick()
+        rule.onNodeWithTag("set-edit-more").performClick()
+        rule.onNodeWithTag("set-edit-delete").performClick()
+        rule.onNodeWithTag("confirm-button").performClick()
+        rule.waitUntil(5_000) { row(repo).sets.size == 4 }
     }
 
     @Test fun anOldDropSetIsMadeDropsOfTheSetBeforeItFromHistory() {
@@ -425,10 +491,10 @@ class SetGroupsDeviceTest {
         rule.onNodeWithText("History").performClick()
         rule.onNodeWithTag("history-workouts").performScrollToNode(hasText("Upper A"))
         rule.onNodeWithText("Upper A").clearOfChrome(rule).performClick()
-        rule.onAllNodesWithTag("working-count")[0].assertTextContains("Working sets: 3", substring = true)
+        rule.onAllNodesWithTag("working-count")[0].assertTextEquals("Working sets: 3 of 2")
         rule.onNode(hasTestTag("group-row") and hasContentDescription("Set 3:", substring = true)).performScrollTo().performClick()
         rule.onNodeWithTag("group-more").performClick()
-        rule.onNodeWithTag("join-drops").assertTextContains("Make them drops of set 2", substring = true).performClick()
+        rule.onNodeWithTag("join-drops").assertTextContains("Move into set 2 as drops", substring = true).performClick()
         rule.waitUntil(5_000) { repo.state.value.workouts.single().exercises.first().workingCount() == 2 }
         rule.waitForIdle()
         rule.onAllNodesWithTag("working-count")[0].assertTextContains("Working sets: 2", substring = true)

@@ -207,23 +207,27 @@ Copies, removals and the library are part of the backup.
 
 ## Drops and rest-pause
 
-A **drop** is part of the set before it, never a set of its own. After a set, tap **Add drop to set N** (on the
-Target done panel, or first in the set-type menu) and log the lighter load. The set keeps its own row (load × reps,
-RIR and its pencil), the drop is listed beneath it as "↳ Drop 30 × 8", and the working-set count doesn't change.
-The next entry stays a drop, with empty fields, until you log a normal set, choose another type or tap Cancel, so a
-second drop is never logged as a new set. Each drop restarts the set's rest.
+A **drop** is part of the set before it, never a set of its own. Once a loaded working set is logged, the left
+toggle chip beside **Log set** becomes **Drop** (and **Warm-up** moves into **Type ▾**). Tap **Drop** (or **Add drop**
+on the Target done panel) to add a lighter drop onto that set: the ledger highlights the set receiving the drop with a
+quiet `↳ Drop —` placeholder, the load field shows the weight you are dropping from (or prefills last time's matching
+drop), and tapping **Drop** again toggles straight back to the next set. Logging a drop lists it beneath its set as
+"↳ Drop 30 × 8", restarts the set's rest, keeps the working-set count unchanged, and returns immediately to the next
+set (or Target done) so you are never stuck in drop mode after resting. For a second drop, tap **Drop** again.
 
-A **rest-pause** set is one set with short pauses between mini-sets. Choose **Rest-pause** in the set-type menu
+A **rest-pause** set is one set with short pauses between mini-sets. Choose **Rest-pause set** in **Type ▾**
 before its first stage, then **Add mini-set** for each one, and **Finish set**. It counts as one working set. Its
-rest starts when you tap Finish set, and **Start 20 s pause** is an optional short timer between mini-sets, not the
-rest between sets. While it's open, other exercises offer a way back to it or to finish it; finishing the workout
-finishes it with the stages logged, and an open set survives app restarts. The load unit stays fixed while it's open.
+rest starts when you tap Finish set, and **20 s pause** is an optional short timer between mini-sets (with **+10 s** /
+**−10 s** adjustments), not the rest between sets. While it's open, other exercises offer a way back to it or to finish
+it; finishing the workout finishes it with the stages logged, and an open set survives app restarts. The load unit
+stays fixed while it's open.
 
 These are logging options, not advice. Every drop and mini-set is saved at once with its own load, reps and optional
-RIR; later ones are never generated. Tap a set to open **Set N and its drops**: correct any of them, add a missed
-one, change the type, or delete the whole set. Corrections never start a timer. A drop logged as a set of its own in
-an older version can be made part of the set before it from there: **Make them drops of set N**. Charts, records and
-the finish receipt read each set by its own first stage; drops are never plotted. A set holds at most 20 stages.
+RIR; later ones are never generated. Tap a set with drops to open **Set N and its drops**: correct any stage, add a
+missed drop, or use **⋮** to change type, merge drops, or delete. Tap any normal working set (live or in History) and
+open **⋮** to **Add a drop**, **Move into set N as a drop** (if a drop was logged as its own set by mistake), or
+**Delete set**. Corrections never start a timer. Charts, records and the finish receipt read each set by its own first
+stage; drops are never plotted. A set holds at most 20 stages.
 
 ## Time, distance and cardio
 
@@ -344,9 +348,10 @@ priority; Android Back restores the full exercise picker and other controls.
 ## Rest alerts and Android limits
 
 A newly logged working set starts the exercise's rest period (compound default
-180 seconds, isolation 90; an [added exercise](#flexible-workouts) uses its own). For drop and rest-pause sets, the rest starts when you
-tap Finish set. A timed or distance set starts it when logged; cardio only when
-you tap Start rest, and starting the stopwatch ends it. Warm-ups, stages and edits to existing/history sets don't start it.
+180 seconds, isolation 90; an [added exercise](#flexible-workouts) uses its own). Each logged drop restarts the set's
+rest; for a rest-pause set, the rest starts when you tap Finish set. A timed or distance set starts it when logged;
+cardio only when you tap Start rest, and starting the stopwatch ends it. Warm-ups, rest-pause mini-sets and edits to
+existing or history sets don't start it.
 The app persists a deadline and schedules an Android wakeup alarm. Adjusting or
 skipping replaces/cancels the old alarm; finish/discard cancels outstanding rest.
 

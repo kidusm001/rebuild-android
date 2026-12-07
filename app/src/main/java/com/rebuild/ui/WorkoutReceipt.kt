@@ -85,7 +85,9 @@ internal fun gainOver(today: LoggedSet, last: LoggedSet?, we: WorkoutExercise): 
 
 internal fun receiptLines(state: AppState, workout: Workout): List<ReceiptLine> =
     workout.exercises.filter { it.exercise.measure == Measure.REPS && it.workingCount() > 0 }.mapNotNull { we ->
-        val best = we.bestSet(we.entryLoadUnit) ?: we.sets.firstOrNull { !it.warmup } ?: return@mapNotNull null
+        val best = we.bestSet(we.entryLoadUnit)
+            ?: we.mainSets().lastOrNull()?.loadUnit?.let { we.bestSet(it) }
+            ?: return@mapNotNull null
         val previous = state.previousComparable(we.exercise, workout.id, best.loadUnit, we.perLeg)
             ?.bestSet(best.loadUnit)
         ReceiptLine(we.exercise.name, loadRepsText(best, we.exercise), we.workingCount(), gainOver(best, previous, we),

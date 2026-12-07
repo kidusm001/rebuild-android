@@ -128,10 +128,16 @@ vs last time", "+2 reps"). A lighter day shows as it was, never as a loss. It
 states whether the workout counts for its week, and offers View workout and Done.
 No score, streak or celebration beyond a confirming tick.
 
-A drop that continues the set just logged is the first item of the set-type menu,
-"Add drop to set 2", so the dock keeps one chip (Warm-up). After the target is met,
-Next (or Finish workout) is the one full-width action; "Add drop to set N" and
-"Extra set" sit quietly beneath it. Next reads "Next: *name*" on one
+Before the first working set, the dock's single left toggle chip is Warm-up; once
+a loaded working set can take a drop, that chip becomes Drop (and Warm-up moves
+into the quiet Type menu) so adding a drop mid-exercise — for example on set 2 of
+3 — is one tap, and tapping Drop again is its own exit. In drop mode the ledger's
+highlight band glides up to the targeted set and expands a quiet `↳ Drop —`
+placeholder, while the load field shows "from N" (or prefills last time's matching
+drop). Logging a drop restarts the set's rest and returns immediately to the next
+set (or Target done) so a lifter is never stuck in drop mode after resting. After
+the target is met, Next (or Finish workout) is the one full-width action; "Add
+drop" and "Extra set" sit quietly beneath it. Next reads "Next: *name*" on one
 centred line whenever it fits; only a name too long for that becomes a quieter
 "Next" over the centred name. Either way it is read as "Next: *name*".
 
@@ -140,10 +146,12 @@ Set 2 keeps reading as set 2 everywhere (the ledger, a finished workout, an
 exercise's history): its own load × reps and RIR, its pencil, then each drop
 beneath it as "↳ Drop 32.5 × 7" with its RIR, the unit implied by the set above.
 Rest-pause stages read the same way as "↳ Pause". Last time shows an earlier
-set with drops the same way, muted. Charts, records and the receipt's best set
-read the set by its own first stage; drops are never plotted. The set's editor lists "Set", then "↳ Drop 1", "↳ Drop 2", and offers
-"Add a missed drop". Spoken: "Set 2: 42.5 kg per dumbbell × 9 @ 1 RIR, with
-1 drop: 32.5 kg per dumbbell × 7 @ 0 RIR."
+set with drops the same way, muted. Charts, records, prefill and the receipt's
+best set read a drop set by its own first stage; drops are never plotted. The
+set's editor lists "Set", then "↳ Drop 1", "↳ Drop 2", and offers "Add a drop";
+structural repairs (Move into set N, Change type, Delete) live in the title's ⋮
+menu on both SetEditDialog and GroupDialog. Spoken: "Set 2: 42.5 kg per dumbbell
+× 9 @ 1 RIR, with 1 drop: 32.5 kg per dumbbell × 7 @ 0 RIR."
 
 The rest bar is a floating 20 dp warm ember instrument deck (`secondaryContainer`:
 sunlit amber-cream in light mode, ember-bronze in dark mode, aligned to the 20 dp

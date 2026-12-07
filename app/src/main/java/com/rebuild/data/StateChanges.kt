@@ -242,19 +242,57 @@ internal object StateChanges {
                 ?: throw RepositoryException("This workout no longer exists.")
             val exercise = workout.exercises.find { it.id == action.exerciseId }
                 ?: throw RepositoryException("This exercise is not part of the workout.")
-            val group = exercise.setGroups.find { it.id == action.groupId }
-                ?: throw RepositoryException("This drop or rest-pause set no longer exists.")
             SnapshotCodec.validateSet(exercise.exercise, action.kg, action.reps, action.rir, action.loadUnit, action.plates)
-            val stage = LoggedSet.of(action.setId, action.kg, action.reps, action.rir, false, action.now,
-                action.loadUnit, action.plates, group.id)
-            if (isReplay(state, workout.id, exercise, stage)) state
-            else editExercise(state, workout.id, exercise.id) { appendStage(state, it, group, stage) }
+            val targetId = action.targetSetId
+            if (targetId != null) {
+                SnapshotCodec.id(action.groupId)
+                SnapshotCodec.id(targetId)
+                ensure(exercise.exercise.takesLoad, "Bodyweight exercises don't have a weight to drop.")
+                val target = exercise.sets.find { it.id == targetId }
+                    ?: throw RepositoryException("This set no longer exists.")
+                ensure(!target.warmup, "A warm-up set can't take drops.")
+                val existingGroup = target.groupId?.let { gid -> exercise.setGroups.find { it.id == gid } }
+                val resolvedGroupId = existingGroup?.id ?: action.groupId
+                val stage = LoggedSet.of(action.setId, action.kg, action.reps, action.rir, false, action.now,
+                    action.loadUnit, action.plates, resolvedGroupId)
+                if (isReplay(state, workout.id, exercise, stage)) state
+                else if (existingGroup != null) {
+                    ensure(existingGroup.method == SetMethod.DROP,
+                        "This set is a ${existingGroup.method.title.lowercase()}, not a drop set.")
+                    val lastUnit = exercise.stages(existingGroup.id).lastOrNull()?.loadUnit ?: target.loadUnit
+                    ensure(action.loadUnit == lastUnit, "A drop uses the unit of the stage before it.")
+                    editExercise(state, workout.id, exercise.id) { appendStage(state, it, existingGroup, stage) }
+                } else {
+                    ensure(action.loadUnit == target.loadUnit, "A drop uses the unit of the set before it.")
+                    ensure(state.workouts.none { w -> w.exercises.any { e -> e.setGroups.any { it.id == action.groupId } } },
+                        "This drop set ID is already used. Please try again.")
+                    requireNewSetId(state, action.setId)
+                    editExercise(state, workout.id, exercise.id) { current ->
+                        val pos = current.sets.indexOfFirst { it.id == targetId }
+                        val first = current.sets[pos].copy(groupId = action.groupId)
+                        current.copy(
+                            sets = current.sets.take(pos) + first + stage + current.sets.drop(pos + 1),
+                            setGroups = current.setGroups + SetGroup(action.groupId, SetMethod.DROP, action.now)
+                        )
+                    }
+                }
+            } else {
+                val group = exercise.setGroups.find { it.id == action.groupId }
+                    ?: throw RepositoryException("This drop or rest-pause set no longer exists.")
+                val stage = LoggedSet.of(action.setId, action.kg, action.reps, action.rir, false, action.now,
+                    action.loadUnit, action.plates, group.id)
+                if (isReplay(state, workout.id, exercise, stage)) state
+                else editExercise(state, workout.id, exercise.id) { appendStage(state, it, group, stage) }
+            }
         }
         is Action.SetGroupMethod -> {
             var clearPause = false
             val changed = editExercise(state, action.workoutId, action.exerciseId) { exercise ->
                 val group = exercise.setGroups.find { it.id == action.groupId }
                     ?: throw RepositoryException("This drop or rest-pause set no longer exists.")
+                if (action.method == SetMethod.DROP && group.method != SetMethod.DROP) {
+                    ensure(exercise.exercise.takesLoad, "Bodyweight exercises don't have a weight to drop.")
+                }
                 clearPause = group.finishedAt == null && action.method != SetMethod.REST_PAUSE
                 exercise.copy(setGroups = exercise.setGroups.map {
                     if (it.id == group.id) it.copy(method = action.method) else it
@@ -271,7 +309,7 @@ internal object StateChanges {
             clearShortPause(changed, action.exerciseId)
         }
         is Action.JoinDropsToSet -> editExercise(state, action.workoutId, action.exerciseId) { exercise ->
-            joinDropsToSet(exercise, action.groupId)
+            joinDropsToSet(state, exercise, action.groupId, action.setId)
         }
         is Action.StartShortPause -> {
             SnapshotCodec.timestamp(action.now)
@@ -391,11 +429,20 @@ internal object StateChanges {
             var emptiedGroup = false
             val changed = editExercise(state, action.workoutId, action.exerciseId) { exercise ->
                 val groupId = exercise.sets.find { it.id == action.setId }?.groupId
+                val group = groupId?.let { id -> exercise.setGroups.find { it.id == id } }
+                val stageIndex = if (groupId != null) exercise.stages(groupId).indexOfFirst { it.id == action.setId } else -1
                 val sets = exercise.sets.filterNot { set -> set.id == action.setId }
+                val remaining = if (groupId != null) sets.filter { it.groupId == groupId } else emptyList()
+                // Deleting the last follow-up of a finished drop set leaves just its original main set, which returns
+                // to a plain set. Deleting stage 1 or an open/rest-pause stage keeps its group intact.
+                val collapseDrop = group != null && group.finishedAt != null && group.method == SetMethod.DROP &&
+                    stageIndex > 0 && remaining.size == 1
                 // A set with no stages left no longer exists; the other sets keep their IDs and times.
-                emptiedGroup = groupId != null && sets.none { it.groupId == groupId }
-                exercise.copy(sets = sets,
-                    setGroups = if (emptiedGroup) exercise.setGroups.filterNot { it.id == groupId } else exercise.setGroups)
+                emptiedGroup = groupId != null && (remaining.isEmpty() || collapseDrop)
+                exercise.copy(
+                    sets = if (collapseDrop) sets.map { if (it.groupId == groupId) it.copy(groupId = null) else it } else sets,
+                    setGroups = if (emptiedGroup) exercise.setGroups.filterNot { it.id == groupId } else exercise.setGroups
+                )
             }
             if (emptiedGroup) clearShortPause(changed, action.exerciseId) else changed
         }
@@ -485,7 +532,10 @@ internal object StateChanges {
                 val workout = liveWorkout(state, timer.workoutId, "The workout has ended, so its rest can't come back.")
                 ensure(workout.exercises.any { it.id == timer.exerciseId }, "This exercise is not part of the workout.")
                 requireNotTiming(state, workout.id)
-                state.copy(restTimer = timer)
+                // A short pause whose rest-pause set has since closed, or a normal rest while a set is open, is stale.
+                if (timer.shortPause && !state.canHoldShortPause(timer)) state
+                else if (!timer.shortPause && workout.openGroupExercise() != null) state
+                else state.copy(restTimer = timer)
             }
         }
         is Action.MarkBackup -> {
@@ -540,13 +590,18 @@ internal object StateChanges {
             ?: throw RepositoryException("This exercise is not part of the workout.")
         SnapshotCodec.validateSet(exercise.exercise, action.kg, action.reps, action.rir, action.loadUnit, action.plates)
         // A retried tap for a drop that is already saved changes nothing, not even the rest.
+        val expected = LoggedSet.of(action.setId, action.kg, action.reps, action.rir, false, action.now,
+            action.loadUnit, action.plates, null)
         exercise.sets.find { it.id == action.setId }?.let { saved ->
-            ensure(saved.groupId != null && !saved.warmup && saved.amount == action.kg && saved.reps == action.reps &&
-                saved.rir == action.rir && saved.loadUnit == action.loadUnit && saved.plates == action.plates,
+            val owning = saved.groupId?.let { gid -> exercise.setGroups.find { it.id == gid } }
+            ensure(owning?.method == SetMethod.DROP && !saved.warmup && saved.kg == expected.kg && saved.lb == expected.lb &&
+                saved.reps == expected.reps && saved.rir == expected.rir && saved.loadUnit == expected.loadUnit &&
+                saved.plates == expected.plates,
                 "This drop was already saved with different values. Edit it from the set's details instead.")
             return state
         }
         ensure(!exercise.skipped, "${exercise.exercise.name} is skipped today. Undo skip to log it.")
+        ensure(exercise.exercise.takesLoad, "Bodyweight exercises don't have a weight to drop.")
         requireNotTiming(state, workout.id)
         requireNoOpenGroup(workout)
         val target = exercise.dropTarget()
@@ -585,38 +640,58 @@ internal object StateChanges {
     }
 
     /**
-     * The drop set [groupId] becomes drops of the working set right before it: its stages join that set, which keeps
-     * its own first stage and simply gets longer. Refused unless the two are next to each other, finished, in one unit,
-     * and still within a set's stage limit; a set that already has rest-pause stages takes no drops.
+     * The drop set [groupId] — or, with [setId], a plain working set — becomes drops of the working set right before
+     * it: its stages join that set, which keeps its own first stage and simply gets longer. Refused unless the two are
+     * next to each other, finished, in one unit, and still within a set's stage limit; a set that already has
+     * rest-pause stages takes no drops.
      */
-    private fun joinDropsToSet(exercise: WorkoutExercise, groupId: String): WorkoutExercise {
+    private fun joinDropsToSet(
+        state: AppState,
+        exercise: WorkoutExercise,
+        groupId: String,
+        setId: String? = null
+    ): WorkoutExercise {
+        exercise.joinDropRefusal(if (setId == null) groupId else null, setId)?.let { throw RepositoryException(it) }
         val entries = exercise.workEntries()
-        val at = entries.indexOfFirst { it is WorkEntry.Group && it.group.id == groupId }
-        ensure(at >= 0, "This drop set no longer exists.")
-        val drops = entries[at] as WorkEntry.Group
-        ensure(drops.group.method == SetMethod.DROP, "Only a drop set can become drops of the set before it.")
-        ensure(!drops.open, "Finish this set first.")
-        val before = entries.getOrNull(at - 1) ?: throw RepositoryException("There is no set before this one to add the drops to.")
-        ensure(before.unit == drops.unit, "Drops use the unit of the set before them; this one was logged in another unit.")
-        val beforeStages = if (before is WorkEntry.Group) before.stages else listOf((before as WorkEntry.Single).set)
-        ensure(beforeStages.size + drops.stages.size <= MAX_GROUP_STAGES,
-            "Together they would have more than $MAX_GROUP_STAGES stages.")
-        // Stages stay in one unbroken run, so a warm-up logged between the two keeps them apart.
-        val lastBefore = exercise.sets.indexOfFirst { it.id == beforeStages.last().id }
-        val firstDrop = exercise.sets.indexOfFirst { it.id == drops.stages.first().id }
-        ensure(firstDrop == lastBefore + 1, "A warm-up was logged between these sets, so they can't be joined.")
-        return when (before) {
-            is WorkEntry.Single -> exercise.copy(
-                sets = exercise.sets.map { if (it.id == before.set.id) it.copy(groupId = groupId) else it })
-            is WorkEntry.Group -> {
-                ensure(before.group.method == SetMethod.DROP && !before.open,
-                    "The set before this one is a rest-pause set or still in progress, so it can't take drops.")
-                val finished = listOfNotNull(before.group.finishedAt, drops.group.finishedAt).maxOrNull()
-                exercise.copy(
-                    sets = exercise.sets.map { if (it.groupId == groupId) it.copy(groupId = before.group.id) else it },
-                    setGroups = exercise.setGroups.filterNot { it.id == groupId }
-                        .map { if (it.id == before.group.id) it.copy(finishedAt = finished) else it }
-                )
+        val at = if (setId != null) entries.indexOfFirst { it is WorkEntry.Single && it.set.id == setId }
+        else entries.indexOfFirst { it is WorkEntry.Group && it.group.id == groupId }
+        val current = entries[at]
+        val before = entries[at - 1]
+        return when (current) {
+            is WorkEntry.Single -> when (before) {
+                is WorkEntry.Single -> {
+                    SnapshotCodec.id(groupId)
+                    ensure(state.workouts.none { w -> w.exercises.any { e -> e.setGroups.any { it.id == groupId } } },
+                        "This drop set ID is already used. Please try again.")
+                    val finished = maxOf(before.set.completedAt, current.set.completedAt)
+                    exercise.copy(
+                        sets = exercise.sets.map {
+                            if (it.id == before.set.id || it.id == current.set.id) it.copy(groupId = groupId) else it
+                        },
+                        setGroups = exercise.setGroups + SetGroup(groupId, SetMethod.DROP, finished)
+                    )
+                }
+                is WorkEntry.Group -> {
+                    val finished = listOfNotNull(before.group.finishedAt, current.set.completedAt).maxOrNull()
+                    exercise.copy(
+                        sets = exercise.sets.map { if (it.id == current.set.id) it.copy(groupId = before.group.id) else it },
+                        setGroups = exercise.setGroups.map {
+                            if (it.id == before.group.id) it.copy(finishedAt = finished) else it
+                        }
+                    )
+                }
+            }
+            is WorkEntry.Group -> when (before) {
+                is WorkEntry.Single -> exercise.copy(
+                    sets = exercise.sets.map { if (it.id == before.set.id) it.copy(groupId = groupId) else it })
+                is WorkEntry.Group -> {
+                    val finished = listOfNotNull(before.group.finishedAt, current.group.finishedAt).maxOrNull()
+                    exercise.copy(
+                        sets = exercise.sets.map { if (it.groupId == groupId) it.copy(groupId = before.group.id) else it },
+                        setGroups = exercise.setGroups.filterNot { it.id == groupId }
+                            .map { if (it.id == before.group.id) it.copy(finishedAt = finished) else it }
+                    )
+                }
             }
         }
     }

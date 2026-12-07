@@ -1,5 +1,6 @@
 package com.rebuild.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -63,13 +64,15 @@ import com.rebuild.domain.WorkoutExercise
 import com.rebuild.domain.completesRoutine
 import com.rebuild.domain.followUps
 import com.rebuild.domain.hasWorkingEffort
+import com.rebuild.domain.joinDropRefusal
 import com.rebuild.domain.mainSet
 import com.rebuild.domain.occurrenceOf
 import com.rebuild.domain.scheduledRoutine
 import com.rebuild.domain.stages
+import com.rebuild.domain.takesLoad
 import com.rebuild.domain.weekStart
 import com.rebuild.domain.workEntries
-import com.rebuild.ui.theme.SignalAmber
+import com.rebuild.ui.theme.Motion
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -78,6 +81,12 @@ import java.util.Locale
 internal fun followUpLabel(method: SetMethod): String = when (method) {
     SetMethod.DROP -> "Drop"
     SetMethod.REST_PAUSE -> "Pause"
+}
+
+/** Lowercase noun phrase for a grouped set in prose: "drop set" or "rest-pause set". */
+internal fun methodPhrase(method: SetMethod): String = when (method) {
+    SetMethod.DROP -> "drop set"
+    SetMethod.REST_PAUSE -> "rest-pause set"
 }
 
 /**
@@ -128,8 +137,14 @@ internal fun weekOf(start: LocalDate): String = "week of ${shortDate(start)}"
  * previous-workout style. The caller provides the spoken description.
  */
 @Composable
-internal fun SetWithFollowUps(group: WorkEntry.Group, exercise: Exercise, muted: Boolean, modifier: Modifier = Modifier,
-    note: String = "") {
+internal fun SetWithFollowUps(
+    group: WorkEntry.Group,
+    exercise: Exercise,
+    muted: Boolean,
+    modifier: Modifier = Modifier,
+    note: String = "",
+    addingDrop: Boolean = false
+) {
     val colors = MaterialTheme.colorScheme
     val main = group.mainSet
     val valueStyle = if (muted) MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum") else ledgerValueStyle()
@@ -138,7 +153,7 @@ internal fun SetWithFollowUps(group: WorkEntry.Group, exercise: Exercise, muted:
         FitText(loadRepsText(main, exercise), style = valueStyle,
             fontWeight = if (muted) FontWeight.Normal else FontWeight.Bold,
             color = if (muted) colors.onSurfaceVariant else colors.onSurface)
-        Text(rirShort(main) + note + if (group.open) " · ${followUpLabel(group.group.method).lowercase()} in progress" else "",
+        Text(rirShort(main) + note + if (group.open) " · in progress" else "",
             style = MaterialTheme.typography.bodySmall,
             color = if (group.open && !muted) accent else colors.onSurfaceVariant)
         group.followUps.forEach { stage ->
@@ -159,7 +174,28 @@ internal fun SetWithFollowUps(group: WorkEntry.Group, exercise: Exercise, muted:
                     color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 14.dp))
             }
         }
+        AnimatedVisibility(
+            visible = addingDrop && !muted,
+            enter = Motion.expand(Alignment.Top),
+            exit = Motion.collapse(Alignment.Top)
+        ) {
+            PendingDropLine(Modifier.padding(top = 4.dp))
+        }
     }
+}
+
+/** Quiet placeholder line inside the set row that will receive the drop currently being entered. */
+@Composable
+internal fun PendingDropLine(modifier: Modifier = Modifier) {
+    val accent = accentText()
+    Text(
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = accent, fontWeight = FontWeight.SemiBold)) { append("↳ Drop") }
+            withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) { append("  —") }
+        },
+        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+        modifier = modifier.testTag("pending-drop-line")
+    )
 }
 
 /**
@@ -173,20 +209,24 @@ internal fun GroupRow(
     exercise: Exercise,
     extra: Boolean,
     onOpen: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    addingDrop: Boolean = false
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.small
-    // The same row as a single set: card tone, rounded, pencil in a circle. An open set adds an amber ring.
+    val ringColor = accentText()
+    // The same row as a single set: card tone, rounded, pencil in a circle. An open set adds an AA-contrast accent ring.
     Row(
         modifier
             .heightIn(min = 56.dp)
             .clip(shape)
             .background(colors.surfaceContainerLowest)
-            .then(if (group.open) Modifier.border(2.dp, SignalAmber, shape) else Modifier) // a ring: full signal amber
+            .then(if (group.open) Modifier.border(2.dp, ringColor, shape) else Modifier)
             .clickable(onClickLabel = "Edit $label") { onOpen() }
             .semantics(mergeDescendants = true) {
-                contentDescription = groupDescription(label, group, exercise) + if (extra) " Extra set." else ""
+                contentDescription = groupDescription(label, group, exercise) +
+                    (if (extra) " Extra set." else "") +
+                    if (addingDrop) " Adding a drop." else ""
             }
             .testTag("group-row")
             .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
@@ -194,38 +234,40 @@ internal fun GroupRow(
         // A gap before the pencil: the value fits (or shrinks) beside it, never under it.
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        SetWithFollowUps(group, exercise, muted = false, modifier = Modifier.weight(1f), note = if (extra) " · extra" else "")
+        SetWithFollowUps(group, exercise, muted = false, modifier = Modifier.weight(1f),
+            note = if (extra) " · extra" else "", addingDrop = addingDrop)
         LoggedRowEditMark()
     }
 }
 
 /**
- * Normal or rest-pause for the next entry, plus adding a drop to the set just logged. Shows the current type, [named] where it doesn't sit beside the
- * set it describes; the menu explains each in a line.
+ * Normal, warm-up, drop onto the set just logged, or rest-pause for the next entry. Stays muted in every mode so
+ * the dock's primary Log button remains the sole amber action, and never duplicates the context title beside it.
  */
 @Composable
 internal fun SetTypeButton(
-    method: SetMethod?,
+    mode: EntryMode,
     enabled: Boolean,
-    onSelect: (SetMethod?) -> Unit,
+    onSelect: (EntryMode) -> Unit,
     named: Boolean = false,
     /** The set a drop would join right now ("set 2"), or null when there is none; offered first in the menu. */
     dropOnto: Int? = null,
-    dropping: Boolean = false,
-    onDrop: () -> Unit = {}
+    /** Warm-up lives in the menu once working sets have started and the left chip has become Drop. */
+    showWarmupInMenu: Boolean = false
 ) {
     var expanded by remember { mutableStateOf(false) }
     val current = when {
-        dropping && dropOnto != null -> "Drop on set $dropOnto"
-        else -> method?.title ?: "Normal"
+        mode == EntryMode.DROP && dropOnto != null -> "Drop on set $dropOnto"
+        mode == EntryMode.WARMUP -> "Warm-up"
+        mode == EntryMode.REST_PAUSE -> SetMethod.REST_PAUSE.title
+        else -> "Normal"
     }
     Box {
         TextButton(
             onClick = { expanded = true },
             enabled = enabled,
-            // The default type is quiet; amber marks a chosen method or a drop.
-            colors = if (method == null && !dropping) ButtonDefaults.textButtonColors(
-                contentColor = MaterialTheme.colorScheme.onSurfaceVariant) else ButtonDefaults.textButtonColors(),
+            // Quiet in every mode: Log … is the sole amber control in the dock.
+            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
             modifier = Modifier
                 .heightIn(min = 48.dp)
                 .testTag("set-type")
@@ -234,7 +276,7 @@ internal fun SetTypeButton(
                     role = Role.DropdownList
                 }
         ) {
-            Text((if (named) "Set type: " else "") + current, maxLines = 1)
+            Text(if (named) "Set type: $current" else "Type", maxLines = 1)
             Spacer(Modifier.width(4.dp))
             RebuildIcon(R.drawable.ic_chevron_down, contentDescription = null, modifier = Modifier.size(18.dp))
         }
@@ -244,44 +286,77 @@ internal fun SetTypeButton(
                 DropdownMenuItem(
                     text = {
                         Column(Modifier.padding(vertical = 4.dp)) {
-                            Text("Add drop to set $dropOnto", style = MaterialTheme.typography.bodyLarge)
-                            Text("Part of set $dropOnto, not a new set", style = MaterialTheme.typography.bodySmall,
+                            Text("Drop on set $dropOnto", style = MaterialTheme.typography.bodyLarge)
+                            Text("Lighter weight, part of set $dropOnto", style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     },
                     leadingIcon = {
-                        if (dropping) RebuildIcon(R.drawable.ic_check, contentDescription = "Selected")
+                        if (mode == EntryMode.DROP) RebuildIcon(R.drawable.ic_check, contentDescription = "Selected")
                         else Spacer(Modifier.size(24.dp))
                     },
                     onClick = {
                         expanded = false
-                        onDrop()
+                        onSelect(EntryMode.DROP)
                     },
                     modifier = Modifier.heightIn(min = 56.dp).testTag("set-type-add-drop")
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
-            // No "Drop set" here: a drop is never a set of its own, only something added to a set ("Add drop" above).
-            // Rest-pause stays, because a rest-pause set really is one set.
-            listOf<SetMethod?>(null, SetMethod.REST_PAUSE).forEach { option ->
+            DropdownMenuItem(
+                text = {
+                    Column(Modifier.padding(vertical = 4.dp)) {
+                        Text("Normal set", style = MaterialTheme.typography.bodyLarge)
+                        Text(methodHelp(null), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                },
+                leadingIcon = {
+                    if (mode == EntryMode.NORMAL) RebuildIcon(R.drawable.ic_check, contentDescription = "Selected")
+                    else Spacer(Modifier.size(24.dp))
+                },
+                onClick = {
+                    expanded = false
+                    onSelect(EntryMode.NORMAL)
+                },
+                modifier = Modifier.heightIn(min = 56.dp).testTag("set-type-normal")
+            )
+            DropdownMenuItem(
+                text = {
+                    Column(Modifier.padding(vertical = 4.dp)) {
+                        Text("Rest-pause set", style = MaterialTheme.typography.bodyLarge)
+                        Text(methodHelp(SetMethod.REST_PAUSE), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                },
+                leadingIcon = {
+                    if (mode == EntryMode.REST_PAUSE) RebuildIcon(R.drawable.ic_check, contentDescription = "Selected")
+                    else Spacer(Modifier.size(24.dp))
+                },
+                onClick = {
+                    expanded = false
+                    onSelect(EntryMode.REST_PAUSE)
+                },
+                modifier = Modifier.heightIn(min = 56.dp).testTag("set-type-rest_pause")
+            )
+            if (showWarmupInMenu) {
                 DropdownMenuItem(
                     text = {
                         Column(Modifier.padding(vertical = 4.dp)) {
-                            Text(option?.let { "New ${it.title.lowercase()}" } ?: "Normal set",
-                                style = MaterialTheme.typography.bodyLarge)
-                            Text(methodHelp(option), style = MaterialTheme.typography.bodySmall,
+                            Text("Warm-up set", style = MaterialTheme.typography.bodyLarge)
+                            Text("Not counted toward working sets", style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     },
                     leadingIcon = {
-                        if (option == method && !dropping) RebuildIcon(R.drawable.ic_check, contentDescription = "Selected")
+                        if (mode == EntryMode.WARMUP) RebuildIcon(R.drawable.ic_check, contentDescription = "Selected")
                         else Spacer(Modifier.size(24.dp))
                     },
                     onClick = {
                         expanded = false
-                        onSelect(option)
+                        onSelect(EntryMode.WARMUP)
                     },
-                    modifier = Modifier.heightIn(min = 56.dp).testTag("set-type-${option?.name?.lowercase() ?: "normal"}")
+                    modifier = Modifier.heightIn(min = 56.dp).testTag("set-type-warmup")
                 )
             }
         }
@@ -299,7 +374,7 @@ internal fun OpenGroupElsewhere(env: AppEnv, workout: Workout, other: WorkoutExe
     var error by rememberSaveable(group.id) { mutableStateOf<String?>(null) }
     Column(Modifier.testTag("open-group-elsewhere"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
-            "A ${group.method.title.lowercase()} on ${other.exercise.name} is in progress with " +
+            "A ${methodPhrase(group.method)} on ${other.exercise.name} is in progress with " +
                 "${countLabel(stages, "stage")} logged. Finish it before logging here.",
             style = MaterialTheme.typography.bodyMedium
         )
@@ -352,7 +427,7 @@ internal fun GroupDialog(env: AppEnv, workout: Workout, we: WorkoutExercise, gro
     }
     if (confirmDelete) {
         ConfirmDialog(
-            title = "Delete this ${group.method.title.lowercase()}?",
+            title = "Delete this ${methodPhrase(group.method)}?",
             text = "${groupText(entry, exercise)} will be removed from ${exercise.name}, all " +
                 "${countLabel(entry.stages.size, "stage")}. Other sets keep their values and times. This can't be undone.",
             confirmLabel = "Delete set",
@@ -372,20 +447,20 @@ internal fun GroupDialog(env: AppEnv, workout: Workout, we: WorkoutExercise, gro
     }
 
     val noun = followUpLabel(group.method)
-    val before = entries.getOrNull(index - 1)
-    val joinable = group.method == SetMethod.DROP && group.finishedAt != null && before != null &&
-        before.unit == entry.unit && (before is WorkEntry.Single ||
-            (before is WorkEntry.Group && before.group.method == SetMethod.DROP && !before.open))
+    val stageNoun = group.method.stageNoun
+    val joinable = we.joinDropRefusal(groupId) == null
+    val otherMethod = if (group.method == SetMethod.DROP) SetMethod.REST_PAUSE else SetMethod.DROP
+    val canSwitchMethod = otherMethod != SetMethod.DROP || exercise.takesLoad
     val finishable = live && group.finishedAt == null
     var menu by remember { mutableStateOf(false) }
 
-    // The dialog's job is the set and its drops: reading them, fixing one, adding a forgotten one. The rare repairs
-    // (joining onto the set before, deleting) live in the title's menu, away from the thumb and from the confirm.
+    // The dialog's job is the set and its drops: reading them, fixing one, adding a forgotten one. Structural
+    // changes (joining onto the set before, switching type, deleting) live in the title's more menu, keeping the body calm.
     AdaptiveDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.Top) {
-                Text("Set ${index + 1} and its ${noun.lowercase()}s", modifier = Modifier.weight(1f).padding(top = 6.dp))
+                Text("Set ${index + 1} and its ${stageNoun}s", modifier = Modifier.weight(1f).padding(top = 6.dp))
                 Box {
                     IconButton(onClick = { menu = true }, modifier = Modifier.size(48.dp).testTag("group-more")) {
                         RebuildIcon(R.drawable.ic_ellipsis_vertical, contentDescription = "More set actions",
@@ -395,8 +470,8 @@ internal fun GroupDialog(env: AppEnv, workout: Workout, we: WorkoutExercise, gro
                         if (joinable) DropdownMenuItem(
                             text = {
                                 Column(Modifier.padding(vertical = 4.dp)) {
-                                    Text("Make them drops of set $index", style = MaterialTheme.typography.bodyLarge)
-                                    Text("Set ${index + 1} stops counting as a working set; every value is kept",
+                                    Text("Move into set $index as drops", style = MaterialTheme.typography.bodyLarge)
+                                    Text("Merges set ${index + 1} into set $index; all values are kept",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
@@ -411,8 +486,25 @@ internal fun GroupDialog(env: AppEnv, workout: Workout, we: WorkoutExercise, gro
                             enabled = !env.runner.looksBusy(),
                             modifier = Modifier.heightIn(min = 56.dp).testTag("join-drops")
                         )
+                        if (canSwitchMethod) DropdownMenuItem(
+                            text = {
+                                Column(Modifier.padding(vertical = 4.dp)) {
+                                    Text("Change to ${otherMethod.title.lowercase()}", style = MaterialTheme.typography.bodyLarge)
+                                    Text(methodHelp(otherMethod), style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            },
+                            onClick = {
+                                menu = false
+                                error = null
+                                env.runner.run(Action.SetGroupMethod(workout.id, we.id, groupId, otherMethod),
+                                    onError = { error = it })
+                            },
+                            enabled = !env.runner.busy,
+                            modifier = Modifier.heightIn(min = 56.dp).testTag("group-method-${otherMethod.name.lowercase()}")
+                        )
                         DropdownMenuItem(
-                            text = { Text("Delete this set", color = MaterialTheme.colorScheme.error) },
+                            text = { Text("Delete set", color = MaterialTheme.colorScheme.error) },
                             onClick = { menu = false; confirmDelete = true },
                             enabled = !env.runner.busy,
                             modifier = Modifier.heightIn(min = 48.dp).testTag("group-delete")
@@ -464,32 +556,11 @@ internal fun GroupDialog(env: AppEnv, workout: Workout, we: WorkoutExercise, gro
             if (entry.stages.size < MAX_GROUP_STAGES) {
                 SecondaryButton(onClick = { addingStageId = newId() }, enabled = !env.runner.busy,
                     icon = R.drawable.ic_plus, modifier = Modifier.fillMaxWidth().testTag("add-missed-stage")) {
-                    Text("Add a ${noun.lowercase()}")
+                    Text("Add a $stageNoun")
                 }
             } else {
                 Text("This set has the most it can hold: itself and ${MAX_GROUP_STAGES - 1} more.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            // Drop set or rest-pause: a pill choice like History's tabs, applied at once. The line under it
-            // describes the chosen type and is spoken when it changes, so the switch is never silent.
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Type", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp).semantics { heading() })
-                PillChoice(
-                    options = SetMethod.entries,
-                    selected = group.method,
-                    onSelect = { method ->
-                        error = null
-                        env.runner.run(Action.SetGroupMethod(workout.id, we.id, groupId, method), onError = { error = it })
-                    },
-                    // A zero-width space after the hyphen is the only place a large label may break.
-                    label = { it.title.replace("-", "-\u200B") },
-                    enabled = !env.runner.busy,
-                    tag = { "group-method-${it.name.lowercase()}" }
-                )
-                Text(methodHelp(group.method), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
             ErrorText(error)
         },

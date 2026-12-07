@@ -1,9 +1,13 @@
 package com.rebuild.ui
 
 import com.rebuild.R
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.clickable
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.IconButton
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.liveRegion
@@ -61,8 +65,12 @@ import com.rebuild.domain.MuscleGroup
 import com.rebuild.domain.LoggedSet
 import com.rebuild.domain.SwapGroup
 import com.rebuild.domain.SwapGroupKind
+import com.rebuild.domain.WorkEntry
 import com.rebuild.domain.WorkoutExercise
+import com.rebuild.domain.joinDropRefusal
+import com.rebuild.domain.openGroup
 import com.rebuild.domain.stages
+import com.rebuild.domain.workEntries
 
 internal data class SetInput(val kg: Double?, val reps: Int, val rir: Double?, val plates: Int? = null)
 internal enum class SetField { KG, REPS, RIR }
@@ -125,7 +133,7 @@ internal fun SetFields(
     // Dialogs stack the fields to show the message inside the failing one; live entry keeps its row and
     // shows the same message once below it.
     stackOnError: Boolean = true,
-    // The target, shown inside the empty Reps and RIR fields, so it stays in view while the keyboard is open.
+    // The target, shown inside the empty fields, so it stays in view while the keyboard is open.
     repsHint: String? = null,
     rirHint: String? = null,
     /** The live entry shows its values as large numerals; dialogs keep body text. */
@@ -208,8 +216,8 @@ private fun SetNumberField(
 
 /**
  * Edit an existing set, or add a missing one ([set] == null) to a finished workout. With [groupId] it edits or
- * adds a stage of that drop or rest-pause set instead; stages are never warm-ups.
- * Existing sets keep their original time, so corrections never start a rest timer.
+ * adds a stage of that drop or rest-pause set instead; with [targetSetId] it adds a drop onto that plain working set.
+ * Stages are never warm-ups. Existing sets keep their original time, so corrections never start a rest timer.
  */
 @Composable
 internal fun SetEditDialog(
@@ -220,13 +228,16 @@ internal fun SetEditDialog(
     newSetTime: Long,
     newSetId: String? = null,
     groupId: String? = set?.groupId,
+    targetSetId: String? = null,
     onDismiss: () -> Unit
 ) {
     // key() makes the saved draft specific to this set's current content, so a draft saved before a
     // background change is not restored over newer data after process recreation.
     val draftKey = set?.let { listOf(it.id, it.loadUnit, it.kg, it.lb, it.plates, it.reps, it.rir, it.warmup, it.groupId).joinToString("|") }
-        ?: "${requireNotNull(newSetId)}|${workoutExercise.entryLoadUnit}|$groupId"
-    key(draftKey) { SetEditDialogContent(env, workoutId, workoutExercise, set, newSetTime, newSetId, groupId, onDismiss) }
+        ?: "${requireNotNull(newSetId)}|${workoutExercise.entryLoadUnit}|$groupId|$targetSetId"
+    key(draftKey) {
+        SetEditDialogContent(env, workoutId, workoutExercise, set, newSetTime, newSetId, groupId, targetSetId, onDismiss)
+    }
 }
 
 @Composable
@@ -238,16 +249,18 @@ private fun SetEditDialogContent(
     newSetTime: Long,
     newSetId: String?,
     groupId: String?,
+    targetSetId: String?,
     onDismiss: () -> Unit
 ) {
     val exercise = workoutExercise.exercise
+    val targetSet = targetSetId?.let { id -> workoutExercise.sets.find { it.id == id } }
     val group = groupId?.let { id -> workoutExercise.setGroups.find { it.id == id } }
     val stages = groupId?.let { workoutExercise.stages(it) }.orEmpty()
     val stageNumber = set?.let { stages.indexOf(it) + 1 }?.takeIf { it > 0 } ?: (stages.size + 1)
-    // The first stage is the set itself; the ones after it are its drops (or pauses), numbered from 1.
-    val stageName = group?.let { if (stageNumber == 1) "set" else "${followUpLabel(it.method).lowercase()} ${stageNumber - 1}" }
+    // The first stage is the set itself; the ones after it are its drops (or mini-sets), numbered from 1.
+    val stageName = group?.let { if (stageNumber == 1) "set" else "${it.method.stageNoun} ${stageNumber - 1}" }
     var unit by rememberSaveable {
-        mutableStateOf(set?.loadUnit ?: stages.lastOrNull()?.loadUnit ?: workoutExercise.entryLoadUnit)
+        mutableStateOf(set?.loadUnit ?: targetSet?.loadUnit ?: stages.lastOrNull()?.loadUnit ?: workoutExercise.entryLoadUnit)
     }
     var kg by rememberSaveable { mutableStateOf(set?.loadValue?.let(::formatKg) ?: "") }
     var reps by rememberSaveable { mutableStateOf(set?.reps?.toString() ?: "") }
@@ -256,24 +269,47 @@ private fun SetEditDialogContent(
     val setId = set?.id ?: requireNotNull(newSetId)
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    var addingDrop by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
+    var menu by remember { mutableStateOf(false) }
     var validation by remember { mutableStateOf<SetValidation.Invalid?>(null) }
     var validationAttempt by remember { mutableStateOf(0) }
     // A restored "add missed set" dialog whose set already committed is finished; saving again would overwrite it.
     val alreadyAdded = set == null && workoutExercise.sets.any { it.id == setId }
-    // A stage whose set was deleted underneath has nothing left to belong to.
-    val groupGone = groupId != null && group == null
+    // A stage whose set or target was deleted underneath has nothing left to belong to.
+    val groupGone = (groupId != null && targetSetId == null && group == null) ||
+        (targetSetId != null && targetSet == null)
     LaunchedEffect(alreadyAdded, groupGone) { if (alreadyAdded || groupGone) onDismiss() }
     if (alreadyAdded || groupGone) return
+
+    addingDrop?.let { (dropGroupId, dropSetId) ->
+        if (set != null) {
+            SetEditDialog(
+                env = env,
+                workoutId = workoutId,
+                workoutExercise = workoutExercise,
+                set = null,
+                newSetTime = newSetTime,
+                newSetId = dropSetId,
+                groupId = dropGroupId,
+                targetSetId = set.id,
+                onDismiss = {
+                    addingDrop = null
+                    onDismiss()
+                }
+            )
+            return
+        }
+    }
 
     if (confirmDelete && set != null) {
         ConfirmDialog(
             title = if (stageName != null) "Delete $stageName?" else "Delete this set?",
             text = if (group != null) {
-                "${setText(set, exercise)} will be removed from this ${group.method.title.lowercase()}. The other " +
+                "${setText(set, exercise)} will be removed from this ${methodPhrase(group.method)}. The other " +
                     "stages keep their values and times." + (if (stages.size == 1) " It is the only stage, so the set is removed." else "") +
                     " This can't be undone."
             } else "${setText(set, exercise)} will be removed from ${exercise.name}. This can't be undone.",
-            confirmLabel = if (group != null) "Delete stage" else "Delete set",
+            confirmLabel = if (group != null && stageNumber > 1) "Delete ${group.method.stageNoun}" else "Delete set",
             destructive = true,
             busy = env.runner.looksBusy(),
             error = error,
@@ -288,6 +324,22 @@ private fun SetEditDialogContent(
         return
     }
 
+    val addingDropToSingle = set == null && targetSet != null
+    val addingDropStage = addingDropToSingle || (set == null && group?.method == com.rebuild.domain.SetMethod.DROP)
+    val entries = workoutExercise.workEntries()
+    val singleIndex = if (set != null && group == null && !set.warmup) {
+        entries.indexOfFirst { it is WorkEntry.Single && it.set.id == set.id }
+    } else -1
+    val canAddDropHere = set != null && group == null && !set.warmup && exercise.takesLoad && workoutExercise.openGroup() == null
+    val canJoinPrevious = set != null && group == null && !set.warmup && singleIndex > 0 &&
+        workoutExercise.joinDropRefusal(null, set.id) == null
+    val dropAnchor = when {
+        addingDropToSingle -> targetSet
+        set == null && group?.method == com.rebuild.domain.SetMethod.DROP -> stages.lastOrNull()
+        else -> null
+    }?.takeIf { it.loadValue != null || it.plates != null }
+        ?.let { "Dropping from ${loadText(it.loadValue, it.loadUnit, it.plates, exercise)}" }
+
     fun save() {
         val parsed = validateSet(exercise, kg, reps, rir, unit)
         val input = when (parsed) {
@@ -298,7 +350,7 @@ private fun SetEditDialogContent(
         error = null
         val action = if (set == null && groupId != null) {
             Action.AddStage(workoutId, workoutExercise.id, groupId, setId, input.kg, input.reps, input.rir, newSetTime,
-                unit, input.plates)
+                unit, input.plates, targetSetId = targetSetId)
         } else {
             Action.SaveSet(
                 workoutId = workoutId,
@@ -319,18 +371,80 @@ private fun SetEditDialogContent(
     AdaptiveDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(when {
-                group != null && set == null -> "Add a ${followUpLabel(group.method).lowercase()}"
-                group != null -> "Edit $stageName"
-                set == null -> "Add a missed set"
-                else -> "Edit set"
-            })
+            Row(verticalAlignment = Alignment.Top) {
+                Text(
+                    when {
+                        addingDropToSingle -> "Add a drop"
+                        group != null && set == null -> "Add a ${group.method.stageNoun}"
+                        group != null -> "Edit $stageName"
+                        set == null -> "Add a missed set"
+                        else -> "Edit set"
+                    },
+                    modifier = Modifier.weight(1f).padding(top = if (set != null) 6.dp else 0.dp)
+                )
+                if (set != null) Box {
+                    IconButton(onClick = { menu = true }, modifier = Modifier.size(48.dp).testTag("set-edit-more")) {
+                        RebuildIcon(R.drawable.ic_ellipsis_vertical, contentDescription = "More set actions",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        if (canAddDropHere) DropdownMenuItem(
+                            text = {
+                                Column(Modifier.padding(vertical = 4.dp)) {
+                                    Text("Add a drop", style = MaterialTheme.typography.bodyLarge)
+                                    Text("Lighter weight, part of this set", style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            },
+                            onClick = {
+                                menu = false
+                                addingDrop = newId() to newId()
+                            },
+                            enabled = !env.runner.busy,
+                            modifier = Modifier.heightIn(min = 56.dp).testTag("set-edit-add-drop")
+                        )
+                        if (canJoinPrevious) DropdownMenuItem(
+                            text = {
+                                Column(Modifier.padding(vertical = 4.dp)) {
+                                    Text("Move into set $singleIndex as a drop", style = MaterialTheme.typography.bodyLarge)
+                                    Text("Merges set ${singleIndex + 1} into set $singleIndex; all values are kept",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            },
+                            onClick = {
+                                menu = false
+                                error = null
+                                env.runner.run(
+                                    Action.JoinDropsToSet(workoutId, workoutExercise.id, newId(), setId = set.id),
+                                    onError = { error = it }
+                                ) { onDismiss() }
+                            },
+                            enabled = !env.runner.looksBusy(),
+                            modifier = Modifier.heightIn(min = 56.dp).testTag("set-edit-join-drop")
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (group != null && stageNumber > 1) "Delete ${group.method.stageNoun}" else "Delete set",
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            onClick = { menu = false; confirmDelete = true },
+                            enabled = !env.runner.busy,
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("set-edit-delete")
+                        )
+                    }
+                }
+            }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("${exercise.name} · ${loadingDescription(exercise, unit)}", style = MaterialTheme.typography.bodyMedium)
-                if (exercise.takesLoad) {
+                if (dropAnchor != null) {
+                    Text(dropAnchor, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (exercise.takesLoad && !addingDropStage) {
                     LoadUnitSelector(unit, exercise.loadUnitOptions(), enabled = !env.runner.busy) {
                         if (it != unit) { unit = it; kg = ""; validation = null }
                     }
@@ -338,17 +452,10 @@ private fun SetEditDialogContent(
                 }
                 SetFields(exercise, kg, { kg = it }, reps, { reps = it }, rir, { rir = it }, ::save, "edit",
                     validation, validationAttempt, unit = unit)
-                if (group == null) {
+                if (group == null && !addingDropToSingle) {
                     CheckRow("Warm-up set", warmup, { warmup = it })
                 }
                 ErrorText(error)
-                if (set != null) {
-                    TextButton(
-                        onClick = { confirmDelete = true },
-                        enabled = !env.runner.busy,
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                    ) { Text(if (group != null) "Delete stage" else "Delete set") }
-                }
             }
         },
         confirmButton = { TextButton(onClick = ::save, enabled = !env.runner.looksBusy()) { Text("Save") } },

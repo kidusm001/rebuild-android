@@ -110,6 +110,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rebuild.R
 import com.rebuild.domain.Action
+import com.rebuild.domain.dropEntrySuggestion
 import com.rebuild.domain.dropTarget
 import com.rebuild.domain.workEntries
 import com.rebuild.domain.EntrySuggestion
@@ -1019,12 +1020,18 @@ private fun ExerciseFocus(
     val draftKey = listOf(we.id, exercise.identity(), we.entryLoadUnit, we.sets, we.setGroups, we.efforts,
         initial?.set?.id, initial?.set?.loadUnit, initial?.set?.loadValue, initial?.set?.reps, initial?.withReps,
         initial?.source).joinToString("|")
-    var dropCarry by rememberSaveable(we.id) { mutableStateOf(DropCarry.NONE) }
-    val draft = rememberEntryDraft(draftKey, initial, dropCarry)
-    val suggestionFor: (SetMethod?) -> EntrySuggestion? = { method ->
-        if (open != null || method == null) initial else nextEntrySuggestion(we, previous, we.entryLoadUnit, method)
+    val draft = rememberEntryDraft(draftKey, initial)
+    val suggestionFor: (EntryMode) -> EntrySuggestion? = { mode ->
+        when {
+            open != null || mode == EntryMode.NORMAL -> initial
+            mode == EntryMode.WARMUP -> null
+            mode == EntryMode.DROP -> dropEntrySuggestion(we, previous, we.entryLoadUnit)
+            mode == EntryMode.REST_PAUSE -> nextEntrySuggestion(we, previous, we.entryLoadUnit, SetMethod.REST_PAUSE)
+            else -> initial
+        }
     }
-    val offered = suggestionFor(draft.method?.takeUnless { draft.warmup })
+    val offered = suggestionFor(if (open != null) EntryMode.NORMAL else draft.mode)
+    val dropTarget = we.dropTarget(we.entryLoadUnit)
     // An exercise without a target or goal always offers its next set.
     val targetMet = we.goalMet()
 
@@ -1073,13 +1080,23 @@ private fun ExerciseFocus(
                 message = if (we.optional || exercise.measure == Measure.CARDIO) "Goal done" else "Target done",
                 extraLabel = extraEffortLabel(exercise.measure)) { draft.extra = true }
             DockKind.ENTRY -> EntryPanel(env, workout, we, draft, face.offered, suggestionFor, viewportHeight,
-                onEntryFocus, onCarry = { dropCarry = it }, pinned = pinned)
-            DockKind.TARGET_MET -> TargetMetPanel(nextName, onNext, onFinish, finishEnabled = !env.runner.looksBusy(),
-                message = if (we.optional) "Goal done" else "Target done",
-                dropLabel = we.dropTarget()?.let { target -> "Add drop to set ${we.workEntries().indexOf(target) + 1}" },
-                onDrop = { draft.extra = true; draft.drop = true; draft.kg = ""; draft.reps = "" }) {
-                dropCarry = DropCarry.NONE
-                draft.extra = true
+                onEntryFocus, pinned = pinned)
+            DockKind.TARGET_MET -> {
+                val target = we.dropTarget(we.entryLoadUnit)
+                val targetOrdinal = target?.let { we.workEntries().indexOf(it) + 1 }
+                TargetMetPanel(nextName, onNext, onFinish, finishEnabled = !env.runner.looksBusy(),
+                    message = if (we.optional) "Goal done" else "Target done",
+                    dropLabel = target?.let { "Add drop" },
+                    dropDescription = targetOrdinal?.let { "Add a drop to set $it" },
+                    onDrop = {
+                        draft.extra = true
+                        draft.mode = EntryMode.DROP
+                        draft.fill(suggestionFor(EntryMode.DROP))
+                    }) {
+                    draft.extra = true
+                    draft.mode = EntryMode.NORMAL
+                    draft.fill(suggestionFor(EntryMode.NORMAL))
+                }
             }
         }
     }
@@ -1094,6 +1111,9 @@ private fun ExerciseFocus(
         !targetMet || draft.extra || open != null -> DockKind.ENTRY
         else -> DockKind.TARGET_MET
     }
+    val dropTargetOrdinal = if (kind == DockKind.ENTRY && open == null && draft.mode == EntryMode.DROP && dropTarget != null) {
+        we.workEntries().indexOf(dropTarget) + 1
+    } else null
     val dockColor = MaterialTheme.colorScheme.surfaceContainer
     val canvasColor = MaterialTheme.colorScheme.surface
     val nudge = with(density) { Motion.Nudge.toPx() }
@@ -1221,8 +1241,8 @@ private fun ExerciseFocus(
                 if (measured) {
                     EffortLedger(env, workout, we, onEdit = { editingEffort = it.id })
                 } else {
-                    SetLedger(we, previous, previousWorkout?.startedAt, onEdit = { editingSet = it.id },
-                        onGroup = { openGroupId = it })
+                    SetLedger(we, previous, previousWorkout?.startedAt, dropTargetOrdinal = dropTargetOrdinal,
+                        onEdit = { editingSet = it.id }, onGroup = { openGroupId = it })
                 }
 
                 // Secondary actions read as one compact list with aligned icons, below the sets they relate to.
