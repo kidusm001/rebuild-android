@@ -78,15 +78,81 @@ fun WorkoutExercise.stages(groupId: String): List<LoggedSet> = sets.filter { it.
 
 /**
  * The working entry a drop can be added to right now: the latest entry, when it is a normal working set or a finished
- * drop set, with nothing open on the exercise. Null otherwise.
+ * drop set, with nothing open on the exercise. When [unit] is given (for UI affordances), also requires the exercise
+ * to take a load and the latest stage to match [unit]. Null otherwise.
  */
-fun WorkoutExercise.dropTarget(): WorkEntry? {
+fun WorkoutExercise.dropTarget(unit: LoadUnit? = null): WorkEntry? {
     if (openGroup() != null) return null
-    return when (val last = workEntries().lastOrNull()) {
+    if (unit != null && !exercise.takesLoad) return null
+    val candidate = when (val last = workEntries().lastOrNull()) {
         is WorkEntry.Single -> last
         is WorkEntry.Group -> last.takeIf { it.group.method == SetMethod.DROP && it.stages.size < MAX_GROUP_STAGES }
         null -> null
+    } ?: return null
+    if (unit != null) {
+        val lastUnit = when (candidate) {
+            is WorkEntry.Single -> candidate.set.loadUnit
+            is WorkEntry.Group -> candidate.stages.last().loadUnit
+        }
+        if (lastUnit != unit) return null
     }
+    return candidate
+}
+
+/** The last logged stage of a working entry: the set itself, or its latest drop/mini-set. */
+val WorkEntry.lastStage: LoggedSet
+    get() = when (this) {
+        is WorkEntry.Single -> set
+        is WorkEntry.Group -> stages.last()
+    }
+
+/**
+ * Why a drop set ([groupId]) or a plain working set ([setId]) cannot become drops of the set right before it, or null
+ * when joining is valid. Shared by the reducer and the edit dialogs so the UI only offers joins that can succeed.
+ */
+fun WorkoutExercise.joinDropRefusal(groupId: String?, setId: String? = null): String? {
+    if (!exercise.takesLoad) return "Bodyweight exercises don't have a weight to drop."
+    val entries = workEntries()
+    val at = when {
+        setId != null -> entries.indexOfFirst { it is WorkEntry.Single && it.set.id == setId }
+        groupId != null -> entries.indexOfFirst { it is WorkEntry.Group && it.group.id == groupId }
+        else -> -1
+    }
+    if (at < 0) {
+        if (setId != null && sets.any { it.id == setId && it.warmup }) {
+            return "Warm-up sets can't be moved as drops."
+        }
+        return if (setId != null) "This set no longer exists." else "This drop set no longer exists."
+    }
+    val current = entries[at]
+    if (current is WorkEntry.Group) {
+        if (current.group.method != SetMethod.DROP) return "Only a drop set can become drops of the set before it."
+        if (current.open) return "Finish this set first."
+    }
+    val before = entries.getOrNull(at - 1) ?: return "There is no set before this one to add the drops to."
+    if (before is WorkEntry.Group && (before.group.method != SetMethod.DROP || before.open)) {
+        return "The set before this one is a rest-pause set or still in progress, so it can't take drops."
+    }
+    val beforeStages = if (before is WorkEntry.Group) before.stages else listOf((before as WorkEntry.Single).set)
+    val currentStages = if (current is WorkEntry.Group) current.stages else listOf((current as WorkEntry.Single).set)
+    if (before.unit != current.unit || beforeStages.last().loadUnit != currentStages.first().loadUnit) {
+        return "Drops use the unit of the set before them; this one was logged in another unit."
+    }
+    if (beforeStages.size + currentStages.size > MAX_GROUP_STAGES) {
+        return "Together they would have more than $MAX_GROUP_STAGES stages."
+    }
+    val lastBefore = sets.indexOfFirst { it.id == beforeStages.last().id }
+    val firstDrop = sets.indexOfFirst { it.id == currentStages.first().id }
+    if (firstDrop != lastBefore + 1) return "A warm-up was logged between these sets, so they can't be joined."
+    return null
+}
+
+/** Whether [timer] is valid to hold as a short pause in this state (matches SnapshotCodec). */
+fun AppState.canHoldShortPause(timer: RestTimer): Boolean {
+    if (!timer.shortPause) return true
+    val workout = activeWorkout ?: return false
+    if (workout.id != timer.workoutId) return false
+    return workout.exercises.find { it.id == timer.exerciseId }?.openGroup()?.method == SetMethod.REST_PAUSE
 }
 
 fun Workout.openGroupExercise(): WorkoutExercise? = exercises.firstOrNull { it.openGroup() != null }
@@ -129,10 +195,11 @@ data class EntrySuggestion(val set: LoggedSet, val source: PrefillSource, val wi
 
 /**
  * What to offer for the next entry in [unit]. Today's entry n pairs with last time's entry n in the same unit.
- * A normal set uses last time's entry only if it was a normal set, else repeats today's last normal set; a group's
- * stage is never offered as a normal set. A stage uses the same stage of last time's entry only if that entry was
- * the same method; otherwise a rest-pause mini-set offers this set's load (reps left blank) and a drop is left blank.
- * For histories without groups this is exactly the previous rule: last time's set n, else today's last set.
+ * A normal set uses last time's entry if it was a normal set or a finished drop set (whose first stage was a normal
+ * set before drops were added), else repeats today's last normal or drop set's own main stage; a rest-pause stage or
+ * follow-up drop is never offered as a normal set. An open group's stage uses the same stage of last time's entry
+ * only if that entry was the same method; otherwise a rest-pause mini-set offers this set's load (reps left blank)
+ * and a drop is left blank.
  */
 fun nextEntrySuggestion(
     today: WorkoutExercise,
@@ -158,6 +225,31 @@ fun nextEntrySuggestion(
         paired.stages.first().takeIf { it.loadUnit == unit }?.let { return EntrySuggestion(it, PrefillSource.LAST_TIME) }
     }
     if (paired is WorkEntry.Single) return EntrySuggestion(paired.set, PrefillSource.LAST_TIME)
-    return todayEntries.lastOrNull { it is WorkEntry.Single }
-        ?.let { EntrySuggestion((it as WorkEntry.Single).set, PrefillSource.THIS_WORKOUT) }
+    if (method == null && paired is WorkEntry.Group && paired.counted && paired.group.method == SetMethod.DROP &&
+        paired.mainSet.loadUnit == unit) {
+        return EntrySuggestion(paired.mainSet, PrefillSource.LAST_TIME)
+    }
+    return todayEntries.lastOrNull {
+        it is WorkEntry.Single || (method == null && it is WorkEntry.Group && it.counted && it.group.method == SetMethod.DROP)
+    }?.mainSet?.takeIf { it.loadUnit == unit }?.let { EntrySuggestion(it, PrefillSource.THIS_WORKOUT) }
+}
+
+/**
+ * What to offer for the next drop onto today's [dropTarget] in [unit]: the matching drop stage of last time's
+ * same-ordinal drop set in [unit], or null when last time had no matching drop (drops are never guessed).
+ */
+fun dropEntrySuggestion(
+    today: WorkoutExercise,
+    previous: WorkoutExercise?,
+    unit: LoadUnit
+): EntrySuggestion? {
+    val target = today.dropTarget(unit) ?: return null
+    val todayEntries = today.workEntries().filter { it.unit == unit }
+    val ordinal = todayEntries.indexOf(target)
+    if (ordinal < 0) return null
+    val nextStageIndex = if (target is WorkEntry.Group) target.stages.size else 1
+    val lastTime = previous?.workEntries()?.filter { it.unit == unit }.orEmpty()
+    val comparable = (lastTime.getOrNull(ordinal) as? WorkEntry.Group)?.takeIf { it.group.method == SetMethod.DROP }
+    return comparable?.stages?.getOrNull(nextStageIndex)?.takeIf { it.loadUnit == unit }
+        ?.let { EntrySuggestion(it, PrefillSource.LAST_TIME) }
 }

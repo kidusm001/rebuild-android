@@ -773,7 +773,11 @@ sealed interface Action {
     ) : Action
     /** Closes an open group; the between-set rest starts once, here. Repeating it changes nothing. */
     data class FinishGroup(val workoutId: String, val exerciseId: String, val groupId: String, val now: Long) : Action
-    /** Correction: appends a missed stage after the group's last stage, open or finished. Starts no timer. */
+    /**
+     * Correction: appends a missed stage after the group's last stage, open or finished. When [targetSetId] is set,
+     * promotes that plain working set into a finished drop set with [groupId] and inserts the drop right after it.
+     * Starts no timer.
+     */
     data class AddStage(
         val workoutId: String,
         val exerciseId: String,
@@ -784,15 +788,22 @@ sealed interface Action {
         val rir: Double?,
         val now: Long,
         val loadUnit: LoadUnit = LoadUnit.KG,
-        val plates: Int? = null
+        val plates: Int? = null,
+        val targetSetId: String? = null
     ) : Action
     data class SetGroupMethod(val workoutId: String, val exerciseId: String, val groupId: String, val method: SetMethod) : Action
     data class DeleteGroup(val workoutId: String, val exerciseId: String, val groupId: String) : Action
     /**
-     * Correction: a drop set logged as a set of its own (the old "Drop set" type) becomes drops of the set right before
-     * it, so it stops counting as a working set. Its stages keep their values, order and times; nothing else changes.
+     * Correction: a drop set logged as a set of its own — or, with [setId], a plain working set logged instead of a
+     * drop — becomes drops of the set right before it, so it stops counting as a working set. Every stage keeps its
+     * values, order and time; nothing else changes.
      */
-    data class JoinDropsToSet(val workoutId: String, val exerciseId: String, val groupId: String) : Action
+    data class JoinDropsToSet(
+        val workoutId: String,
+        val exerciseId: String,
+        val groupId: String,
+        val setId: String? = null
+    ) : Action
     /** An explicitly requested short pause inside an open rest-pause set; nothing about it is recorded in history. */
     data class StartShortPause(val workoutId: String, val exerciseId: String, val seconds: Int, val now: Long) : Action
     /**
@@ -987,8 +998,17 @@ fun AppState.previousComparable(
         .firstOrNull {
             it.exercise.id == exercise.id && it.exercise.loading == exercise.loading &&
                 it.exercise.perDumbbell == exercise.perDumbbell && (perLeg == null || it.perLeg == perLeg) &&
-                it.sets.any { set -> !set.warmup && set.loadUnit == loadUnit }
-        }?.let { it.copy(sets = it.sets.filter { set -> set.loadUnit == loadUnit }) }
+                it.workEntries().any { entry -> entry.counted && entry.unit == loadUnit }
+        }?.let { found ->
+            val matchingGroups = found.workEntries().filterIsInstance<WorkEntry.Group>()
+                .filter { it.counted && it.unit == loadUnit }.map { it.group.id }.toSet()
+            found.copy(
+                sets = found.sets.filter { set ->
+                    if (set.groupId != null) set.groupId in matchingGroups else set.loadUnit == loadUnit
+                },
+                setGroups = found.setGroups.filter { it.id in matchingGroups }
+            )
+        }
 
 fun AppState.backupDue(now: Long): Boolean {
     val since = unbackedUpSince ?: lastBackupAt ?: workouts.minOfOrNull { it.startedAt } ?: return false

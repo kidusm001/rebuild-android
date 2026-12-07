@@ -140,7 +140,7 @@ internal fun MotionWarmUp(state: com.rebuild.domain.AppState, modifier: Modifier
                         CompositionLocalProvider(LocalDockRise provides riseModifier) {
                             Column {
                                 if (shown) TargetMetPanel("Bulgarian split squat", onNext = {}, onFinish = {},
-                                    finishEnabled = true, dropLabel = "Add drop to set 2", onExtra = {})
+                                    finishEnabled = true, dropLabel = "Add drop", onExtra = {})
                                 else Panel(tall = false)
                             }
                         }

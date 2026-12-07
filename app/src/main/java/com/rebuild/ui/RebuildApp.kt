@@ -95,8 +95,10 @@ import com.rebuild.domain.LoadingType
 import com.rebuild.domain.Monotonic
 import com.rebuild.domain.MuscleGroup
 import com.rebuild.domain.RoutineDraft
+import com.rebuild.domain.canHoldShortPause
 import com.rebuild.domain.draft
 import com.rebuild.domain.localDateOf
+import com.rebuild.domain.openGroupExercise
 import com.rebuild.domain.placementDraft
 import com.rebuild.domain.routineDraftFrom
 import com.rebuild.platform.PhoneClock
@@ -361,7 +363,8 @@ fun RebuildApp(
         val ringing = ringingSince?.takeIf { timer == null && !setupShown }
         // A rest skipped a moment ago keeps the bar, showing Undo where Skip was, until its window ends.
         val skipped = runner.skippedRest?.takeIf {
-            timer == null && ringing == null && !setupShown && it.timer.workoutId == state.activeWorkoutId
+            timer == null && ringing == null && !setupShown && it.timer.workoutId == state.activeWorkoutId &&
+                (if (it.timer.shortPause) state.canHoldShortPause(it.timer) else state.activeWorkout?.openGroupExercise() == null)
         }
         LaunchedEffect(state.restTimer != null) { if (state.restTimer != null) runner.endUndoSkip() }
         // The shared bars come and go by Expand / Collapse (opaque bar): each is kept, with what it last showed, while

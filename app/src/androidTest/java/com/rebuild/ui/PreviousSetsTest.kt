@@ -18,6 +18,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.Density
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.rebuild.domain.Action
@@ -97,6 +98,9 @@ class PreviousSetsTest {
         rule.onNodeWithTag("start-scheduled").performClick()
         rule.onNodeWithTag("entry-kg").assertTextContains("41")
         rule.onNodeWithTag("entry-warmup").performScrollTo().performClick()
+        // Toggling Warm-up clears heavy working-set prefill so a warm-up is never logged at working weight by accident.
+        rule.onNodeWithTag("entry-kg").performScrollTo().performTextInput("20")
+        rule.onNodeWithTag("entry-reps").performScrollTo().performTextInput("10")
         rule.onNodeWithTag("log-set").performScrollTo().performClick()
         rule.waitUntil { repo.state.value.activeWorkout?.exercises?.first()?.sets?.size == 1 }
         rule.onNodeWithTag("entry-kg").assertTextContains("41")

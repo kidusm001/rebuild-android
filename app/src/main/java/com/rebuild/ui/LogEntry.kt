@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
@@ -72,48 +73,48 @@ import androidx.compose.ui.unit.dp
 import com.rebuild.R
 import com.rebuild.domain.Action
 import com.rebuild.domain.EntrySuggestion
+import com.rebuild.domain.LoadUnit
 import com.rebuild.domain.PrefillSource
 import com.rebuild.domain.SetMethod
 import com.rebuild.domain.WorkEntry
 import com.rebuild.domain.Workout
 import com.rebuild.domain.WorkoutExercise
 import com.rebuild.domain.dropTarget
+import com.rebuild.domain.lastStage
 import com.rebuild.domain.openGroup
 import com.rebuild.domain.stages
 import com.rebuild.domain.workEntries
 import kotlin.math.roundToInt
 
+/** What the next entry in the dock will log. Mutually exclusive so invalid combinations cannot occur. */
+internal enum class EntryMode { NORMAL, WARMUP, DROP, REST_PAUSE }
+
 /**
  * The unsaved next set or stage. It is hoisted above the dock/inline placement so moving the entry never loses
  * typed values, and it is keyed by the exercise's saved sets and groups so a commit (or a restore) always starts a
- * fresh draft. [method] is only the type chosen for a new entry; an open group decides its own type.
+ * fresh draft. [mode] applies to a new entry; an open group decides its own type.
  */
 @Stable
 internal class EntryDraft(
     kg: String,
     reps: String,
     rir: String,
-    warmup: Boolean,
+    mode: EntryMode,
     pendingSetId: String,
     error: String?,
     extra: Boolean,
-    method: SetMethod?,
-    pendingGroupId: String,
-    drop: Boolean = false
+    pendingGroupId: String
 ) {
     var kg by mutableStateOf(kg)
     var reps by mutableStateOf(reps)
     var rir by mutableStateOf(rir)
-    var warmup by mutableStateOf(warmup)
+    var mode by mutableStateOf(mode)
     /** Stable until this set is saved, so a retry after an error can't create a duplicate. */
     var pendingSetId by mutableStateOf(pendingSetId)
     var error by mutableStateOf(error)
     var extra by mutableStateOf(extra)
-    var method by mutableStateOf(method)
     /** Stable until a new drop or rest-pause set is saved, like [pendingSetId]. */
     var pendingGroupId by mutableStateOf(pendingGroupId)
-    /** The next entry continues the set before it as a drop instead of starting a new set. */
-    var drop by mutableStateOf(drop)
     var validation by mutableStateOf<SetValidation.Invalid?>(null)
     var validationAttempt by mutableIntStateOf(0)
 
@@ -135,35 +136,32 @@ internal class EntryDraft(
             kg = suggestion.kgText(),
             reps = suggestion.repsText(),
             rir = "",
-            warmup = false,
+            mode = EntryMode.NORMAL,
             pendingSetId = newId(),
             error = null,
             extra = false,
-            method = null,
             pendingGroupId = newId()
         )
 
         val Saver: Saver<EntryDraft, Any> = listSaver(
             save = {
-                listOf(it.kg, it.reps, it.rir, it.warmup, it.pendingSetId, it.error ?: "", it.extra,
-                    it.method?.name ?: "", it.pendingGroupId, it.drop)
+                listOf(it.kg, it.reps, it.rir, it.mode.name, it.pendingSetId, it.error ?: "", it.extra, it.pendingGroupId)
             },
             restore = {
-                EntryDraft(it[0] as String, it[1] as String, it[2] as String, it[3] as Boolean, it[4] as String,
-                    (it[5] as String).ifEmpty { null }, it[6] as Boolean,
-                    (it.getOrNull(7) as? String)?.let { name -> SetMethod.entries.find { m -> m.name == name } },
-                    it.getOrNull(8) as? String ?: newId(), it.getOrNull(9) as? Boolean ?: false)
+                EntryDraft(
+                    kg = it[0] as String,
+                    reps = it[1] as String,
+                    rir = it[2] as String,
+                    mode = EntryMode.entries.find { m -> m.name == (it[3] as? String) } ?: EntryMode.NORMAL,
+                    pendingSetId = it[4] as String,
+                    error = (it[5] as String).ifEmpty { null },
+                    extra = it[6] as Boolean,
+                    pendingGroupId = (it.getOrNull(7) as? String)?.takeIf { id -> id.isNotEmpty() } ?: newId()
+                )
             }
         )
     }
 }
-
-/**
- * Whether the next fresh draft keeps adding drops. Every save starts a fresh draft, and a drop is usually followed by
- * another, so after a drop the entry stays on drops (and, past the target, stays open as an extra) until a set is
- * logged, another type is chosen or the drops are cancelled. Without this, a second drop was logged as a new set.
- */
-internal enum class DropCarry { NONE, DROP, DROP_PAST_TARGET }
 
 /**
  * The draft for [draftKey]. The key is folded into the saved-state key, so a draft saved before a background
@@ -171,18 +169,10 @@ internal enum class DropCarry { NONE, DROP, DROP_PAST_TARGET }
  * checked on restore).
  */
 @Composable
-internal fun rememberEntryDraft(draftKey: String, suggestion: EntrySuggestion?, carry: DropCarry = DropCarry.NONE): EntryDraft =
+internal fun rememberEntryDraft(draftKey: String, suggestion: EntrySuggestion?): EntryDraft =
     confinedKey(draftKey) {
         rememberSaveable(saver = EntryDraft.Saver) {
-            EntryDraft.fresh(suggestion).apply {
-                if (carry != DropCarry.NONE) {
-                    drop = true
-                    extra = carry == DropCarry.DROP_PAST_TARGET
-                    // The next drop's load and reps are whatever was done, never a guess.
-                    kg = ""
-                    reps = ""
-                }
-            }
+            EntryDraft.fresh(suggestion)
         }
     }
 
@@ -196,11 +186,12 @@ internal inline fun <T> confinedKey(value: Any?, content: @Composable () -> T): 
     key("confined-key") { key(value) { content() } }
 
 /**
- * Where the fields' values came from, when that's worth saying; a normal set offered for a drop or rest-pause stage
- * says so. Last time's matching set is the usual source and sits in the ledger right above, so it goes unsaid.
+ * Where the fields' values came from, when that's worth saying; a normal set offered for a rest-pause stage or a
+ * matching drop from last time says so. Last time's matching normal set sits in the ledger right above, so it goes unsaid.
  */
-internal fun prefillText(suggestion: EntrySuggestion?, method: SetMethod?): String? {
+internal fun prefillText(suggestion: EntrySuggestion?, method: SetMethod?, dropping: Boolean = false): String? {
     suggestion ?: return null
+    if (dropping) return if (suggestion.source == PrefillSource.LAST_TIME) "from last time" else null
     val normal = method != null && suggestion.set.groupId == null
     return when {
         suggestion.source == PrefillSource.LAST_TIME -> if (normal) "prefilled from last time's normal set" else null
@@ -209,10 +200,19 @@ internal fun prefillText(suggestion: EntrySuggestion?, method: SetMethod?): Stri
     }
 }
 
+/** Short anchor shown in drop context ("from 30", "from 8") when the load field starts blank. */
+internal fun dropAnchorHint(target: WorkEntry?): String? {
+    val stage = target?.lastStage ?: return null
+    val value = if (stage.loadUnit == LoadUnit.PLATES) stage.plates?.toString()
+    else stage.loadValue?.let(::formatKg)
+    return value?.let { "from $it" }
+}
+
 /**
- * Fields, warm-up toggle, set type and Log for the next set. While a drop or rest-pause set is open the same
- * fields log its next stage, and Finish set closes it. [offered] is what the fields were prefilled with;
- * [suggestionFor] gives the prefill for another set type. [viewportHeight] is the scroll viewport that hosts it.
+ * Fields, contextual chip (Warm-up or Drop), set type and Log for the next set. While an open rest-pause set is in
+ * progress the same fields log its next mini-set, and Finish set closes it. [offered] is what the fields were
+ * prefilled with; [suggestionFor] gives the prefill for another entry mode. [viewportHeight] is the scroll viewport
+ * that hosts it.
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -222,11 +222,9 @@ internal fun EntryPanel(
     we: WorkoutExercise,
     draft: EntryDraft,
     offered: EntrySuggestion?,
-    suggestionFor: (SetMethod?) -> EntrySuggestion?,
+    suggestionFor: (EntryMode) -> EntrySuggestion?,
     viewportHeight: Int,
     onFocusChange: (Boolean) -> Unit,
-    /** What the next fresh draft starts as, set just before each save (see [DropCarry]). */
-    onCarry: (DropCarry) -> Unit = {},
     /** In the bottom-pinned dock, where growth above the Log row moves the fields, never Log set. */
     pinned: Boolean = true
 ) {
@@ -243,14 +241,28 @@ internal fun EntryPanel(
     val open = we.openGroup()
     val stagesLogged = open?.let { we.stages(it.id).size } ?: 0
     val entries = we.workEntries()
-    val dropTarget = we.dropTarget()
-    val dropping = draft.drop && open == null && dropTarget != null
+    val dropTarget = we.dropTarget(we.entryLoadUnit)
+    val dropOrdinal = dropTarget?.let { entries.indexOf(it) + 1 }
+    val dropNumber = when (dropTarget) {
+        is WorkEntry.Group -> dropTarget.stages.size
+        is WorkEntry.Single -> 1
+        null -> 1
+    }
+    val effectiveMode = if (open != null) EntryMode.NORMAL
+    else if (draft.mode == EntryMode.DROP && dropTarget == null) EntryMode.NORMAL
+    else draft.mode
+    val dropping = effectiveMode == EntryMode.DROP && dropTarget != null
+    val warmup = effectiveMode == EntryMode.WARMUP
     val ordinal = when {
         open != null -> entries.indexOfFirst { it is WorkEntry.Group && it.group.id == open.id } + 1
-        dropping -> entries.indexOf(dropTarget) + 1
+        dropping -> requireNotNull(dropOrdinal)
         else -> entries.size + 1
     }
-    val method = if (dropping) null else open?.method ?: draft.method?.takeUnless { draft.warmup }
+    val method = when {
+        open != null -> open.method
+        effectiveMode == EntryMode.REST_PAUSE -> SetMethod.REST_PAUSE
+        else -> null
+    }
     // Beyond a target or optional goal; without either, no set is extra. A drop continues a set already counted.
     val extra = !dropping && (we.targetSets?.let { ordinal > it } ?: false)
     var entryFocused by remember { mutableStateOf(false) }
@@ -263,14 +275,18 @@ internal fun EntryPanel(
     }
     DisposableEffect(Unit) { onDispose { onFocusChange(false) } }
 
-    fun chooseMethod(choice: SetMethod?) {
-        // Offered values follow the type only while nothing was typed over them; typed values are kept.
-        if (draft.shows(suggestionFor(if (draft.warmup) null else draft.method))) draft.fill(suggestionFor(choice))
-        draft.method = choice
-        // Any type chosen from the menu, Normal included, ends "Add drop": the next entry is a set again.
-        draft.drop = false
-        onCarry(DropCarry.NONE)
-        if (choice != null) draft.warmup = false
+    fun selectMode(next: EntryMode) {
+        if (next == effectiveMode) return
+        val currentOffered = suggestionFor(effectiveMode)
+        if (draft.shows(currentOffered)) draft.fill(suggestionFor(next))
+        draft.mode = next
+        draft.validation = null
+        draft.error = null
+    }
+
+    fun cancelExtra() {
+        draft.extra = false
+        if (draft.mode != EntryMode.NORMAL) selectMode(EntryMode.NORMAL)
     }
 
     fun log(confirmed: Boolean = false) {
@@ -303,7 +319,7 @@ internal fun EntryPanel(
             Action.LogDrop(workout.id, we.id, draft.pendingGroupId, draft.pendingSetId, input.kg, input.reps, input.rir,
                 env.clock(), we.entryLoadUnit, input.plates)
         } else if (method == null) {
-            Action.SaveSet(workout.id, we.id, draft.pendingSetId, input.kg, input.reps, input.rir, draft.warmup,
+            Action.SaveSet(workout.id, we.id, draft.pendingSetId, input.kg, input.reps, input.rir, warmup,
                 env.clock(), loadUnit = we.entryLoadUnit, plates = input.plates)
         } else {
             if (open == null && workout.exercises.any { e -> e.setGroups.any { it.id == draft.pendingGroupId } }) {
@@ -312,8 +328,6 @@ internal fun EntryPanel(
             Action.LogStage(workout.id, we.id, open?.id ?: draft.pendingGroupId, method, draft.pendingSetId,
                 input.kg, input.reps, input.rir, env.clock(), we.entryLoadUnit, input.plates)
         }
-        // Decided before the save: the save itself replaces this draft with a fresh one.
-        onCarry(if (!dropping) DropCarry.NONE else if (draft.extra) DropCarry.DROP_PAST_TARGET else DropCarry.DROP)
         val savedId = draft.pendingSetId
         val started = env.runner.run(action, onError = {
             env.runner.ticked(savedId)
@@ -337,13 +351,13 @@ internal fun EntryPanel(
     }
 
     @Composable fun Fields(modifier: Modifier) {
+        val showTargetHints = !large && !dropping && !warmup && open == null
         Column(modifier) {
             SetFields(we.exercise, draft.kg, { draft.kg = it }, draft.reps, { draft.reps = it }, draft.rir,
                 { draft.rir = it }, { log() }, "entry", draft.validation, draft.validationAttempt, showRirHint = false,
                 unit = we.entryLoadUnit, stackOnError = false,
-                // At large text the target line above already says it; tiles keep one-line labels and equal heights.
-                repsHint = if (!large && we.minReps != null && we.maxReps != null) "${we.minReps}–${we.maxReps}" else null,
-                rirHint = we.targetRir?.takeIf { !large }?.toString(),
+                repsHint = if (showTargetHints && we.minReps != null && we.maxReps != null) "${we.minReps}–${we.maxReps}" else null,
+                rirHint = we.targetRir?.takeIf { showTargetHints }?.toString(),
                 // A short landscape window keeps compact fields so the whole entry fits above the keyboard.
                 prominent = !landscape)
         }
@@ -356,10 +370,10 @@ internal fun EntryPanel(
             open != null -> "Add ${open.method.stageNoun}"
             dropping -> "Log drop"
             method != null -> "Log stage 1"
-            draft.warmup -> "Log warm-up"
+            warmup -> "Log warm-up"
             else -> "Log set"
         }
-        // Extra sets stay available but are never styled as the expected next step; an open set's next stage is.
+        // Extra sets stay available but are never styled as the expected next step; drops and open stages are.
         if (extra && open == null) {
             OutlinedButton(onClick = { log() }, enabled = !env.runner.looksBusy(), modifier = logModifier) { Text(label, maxLines = 1) }
         } else {
@@ -385,40 +399,49 @@ internal fun EntryPanel(
             enabled = !env.runner.looksBusy(),
             icon = R.drawable.ic_rest,
             modifier = Modifier.testTag("short-pause")
-        ) { Text("Start ${SHORT_PAUSE_SECONDS} s pause") }
+        ) { Text("${SHORT_PAUSE_SECONDS} s pause") }
     }
 
-    val warmupChip = @Composable { modifier: Modifier ->
-        WarmupChip(draft.warmup, {
-            draft.warmup = !draft.warmup
-            if (draft.warmup) {
-                draft.method = null
-                draft.drop = false
-                onCarry(DropCarry.NONE)
-            }
-        }, modifier)
+    // Before Set 1, the left thumb chip is Warm-up; once a loaded working set can take a drop, it becomes a Drop
+    // toggle chip (which is also its own exit) and Warm-up moves into the Type menu.
+    val showDropChip = open == null && method == null && dropTarget != null && !warmup
+    val showLeftChip = open == null && method == null
+    val leftChip = @Composable { modifier: Modifier ->
+        if (showDropChip) {
+            val desc = if (dropping) "Cancel drop on set $ordinal" else "Add drop to set ${dropOrdinal ?: ordinal}"
+            ToggleChip(
+                label = "Drop",
+                selected = dropping,
+                onToggle = {
+                    if (dropping) {
+                        if (draft.extra) cancelExtra() else selectMode(EntryMode.NORMAL)
+                    } else {
+                        selectMode(EntryMode.DROP)
+                    }
+                },
+                modifier = modifier.testTag("entry-drop").semantics { contentDescription = desc }
+            )
+        } else {
+            WarmupChip(warmup, {
+                selectMode(if (warmup) EntryMode.NORMAL else EntryMode.WARMUP)
+            }, modifier)
+        }
     }
-    val showWarmup = open == null && method == null
     val typeButton = @Composable {
         if (open == null) SetTypeButton(
-            method, enabled = !env.runner.looksBusy(), onSelect = ::chooseMethod, named = landscape,
-            dropOnto = dropTarget?.let { entries.indexOf(it) + 1 },
-            dropping = dropping,
-            onDrop = {
-                draft.drop = true
-                draft.warmup = false
-                draft.method = null
-                // The first drop's fields wait for what was done too.
-                draft.kg = ""
-                draft.reps = ""
-            }
+            mode = effectiveMode,
+            enabled = !env.runner.looksBusy(),
+            onSelect = ::selectMode,
+            named = landscape,
+            dropOnto = dropOrdinal,
+            showWarmupInMenu = dropTarget != null
         )
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!landscape) {
-            EntryContext(we, ordinal, extra, draft, open?.method ?: method, open != null, stagesLogged,
-                offered, dropping, onCancel = { onCarry(DropCarry.NONE) }, typeButton = typeButton)
+            EntryContext(we, ordinal, extra, effectiveMode, open != null, open?.method ?: method, stagesLogged,
+                dropNumber, dropAnchorHint(dropTarget), offered, onCancelExtra = ::cancelExtra, typeButton = typeButton)
         }
         TipCard(
             tip = Tip.SET_ENTRY,
@@ -432,7 +455,7 @@ internal fun EntryPanel(
                 else -> MaterialTheme.colorScheme.surfaceContainerLowest
             }
         )
-        if (large && !landscape && showWarmup) warmupChip(Modifier)
+        if (large && !landscape && showLeftChip) leftChip(Modifier)
         // Kept in view while typing: the fields and Log only. Everything after it is a scroll away on a short window.
         Column(
             Modifier
@@ -447,8 +470,9 @@ internal fun EntryPanel(
             if (landscape) {
                 Text(
                     "${we.exercise.name} · ${loadingDescription(we.exercise, we.entryLoadUnit)} · " + when {
-                        draft.warmup -> "warm-up"
-                        dropping -> "drop on set $ordinal"
+                        warmup -> "warm-up"
+                        dropping -> (if (dropNumber > 1) "drop $dropNumber on set $ordinal" else "drop on set $ordinal") +
+                            (dropAnchorHint(dropTarget)?.let { " ($it)" } ?: "")
                         open != null -> "${open.method.title.lowercase()} set $ordinal, stage ${stagesLogged + 1}"
                         method != null -> "${method.title.lowercase()} set $ordinal, stage 1"
                         extra -> "extra set $ordinal"
@@ -458,7 +482,7 @@ internal fun EntryPanel(
                     modifier = Modifier.fillMaxWidth().testTag("compact-entry-context")
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (!large && showWarmup) warmupChip(Modifier)
+                    if (!large && showLeftChip) leftChip(Modifier)
                     Fields(Modifier.weight(3f))
                     LogButton(Modifier.weight(1f))
                 }
@@ -477,7 +501,7 @@ internal fun EntryPanel(
                     }
                     method != null -> LogButton(Modifier.fillMaxWidth())
                     else -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        warmupChip(Modifier)
+                        leftChip(Modifier)
                         LogButton(Modifier.weight(1f))
                     }
                 }
@@ -495,9 +519,9 @@ internal fun EntryPanel(
                 typeButton()
                 if (open != null) FinishSetButton(Modifier)
                 if (open?.method == SetMethod.REST_PAUSE) ShortPause()
-                if (large && showWarmup) warmupChip(Modifier)
-                if ((extra || (dropping && draft.extra)) && open == null) {
-                    SecondaryButton(onClick = { draft.extra = false; draft.drop = false; onCarry(DropCarry.NONE) },
+                if (large && showLeftChip) leftChip(Modifier)
+                if (extra && open == null) {
+                    SecondaryButton(onClick = ::cancelExtra,
                         modifier = Modifier.heightIn(min = 48.dp).testTag("cancel-extra")) { Text("Cancel") }
                 }
             }
@@ -548,13 +572,14 @@ private fun EntryContext(
     we: WorkoutExercise,
     ordinal: Int,
     extra: Boolean,
-    draft: EntryDraft,
-    method: SetMethod?,
+    mode: EntryMode,
     open: Boolean,
+    method: SetMethod?,
     stagesLogged: Int,
+    dropNumber: Int,
+    dropAnchor: String?,
     offered: EntrySuggestion?,
-    dropping: Boolean,
-    onCancel: () -> Unit,
+    onCancelExtra: () -> Unit,
     typeButton: @Composable () -> Unit
 ) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -564,8 +589,9 @@ private fun EntryContext(
         else -> "Set $ordinal of ${we.targetSets}"
     }
     val (title, detail) = when {
-        draft.warmup -> "Warm-up" to null
-        dropping -> "Drop on set $ordinal" to null
+        mode == EntryMode.WARMUP -> "Warm-up" to null
+        mode == EntryMode.DROP -> (if (dropNumber > 1) "Drop $dropNumber on set $ordinal" else "Drop on set $ordinal") to
+            (prefillText(offered, null, dropping = true) ?: dropAnchor)
         open && method != null -> "$setLabel · ${method.title}" to "${countLabel(stagesLogged, "stage")} logged"
         method != null -> "$setLabel · ${method.title}" to prefillText(offered, method)
         extra -> setLabel to null
@@ -582,8 +608,8 @@ private fun EntryContext(
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.weight(1f).testTag("entry-context")
         )
-        if ((extra || (dropping && draft.extra)) && !open) {
-            SecondaryButton(onClick = { draft.extra = false; draft.drop = false; onCancel() },
+        if (extra && !open) {
+            SecondaryButton(onClick = onCancelExtra,
                 modifier = Modifier.heightIn(min = 48.dp).testTag("cancel-extra")) {
                 Text("Cancel")
             }
@@ -648,8 +674,10 @@ internal fun TargetMetPanel(
     finishEnabled: Boolean,
     message: String = "Target done",
     extraLabel: String = "Extra set",
-    /** "Add drop to set 2" when the last set can take a drop; null hides it. */
+    /** Short label ("Add drop") when the last set can take a drop; null hides it. */
     dropLabel: String? = null,
+    /** Spoken description naming which set the drop joins ("Add a drop to set 2"). */
+    dropDescription: String? = dropLabel,
     onDrop: () -> Unit = {},
     onExtra: () -> Unit
 ) {
@@ -694,7 +722,12 @@ internal fun TargetMetPanel(
             }
         }
         @Composable fun Drop(modifier: Modifier) {
-            if (dropLabel != null) SecondaryButton(onClick = onDrop, modifier = modifier.heightIn(min = 48.dp).testTag("drop-set")) {
+            if (dropLabel != null) SecondaryButton(
+                onClick = onDrop,
+                modifier = modifier.heightIn(min = 48.dp).testTag("drop-set").semantics {
+                    if (dropDescription != null) contentDescription = dropDescription
+                }
+            ) {
                 Text(dropLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }

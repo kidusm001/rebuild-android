@@ -3,9 +3,13 @@ package com.rebuild.ui
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
@@ -106,7 +110,12 @@ private fun previousDescription(ordinal: Int, entry: WorkEntry, exercise: Exerci
 }
 
 /** Returns the visible rows and how many older comparable entries stay folded away. */
-private fun ledgerRows(we: WorkoutExercise, previous: List<WorkEntry>, expanded: Boolean): Pair<List<LedgerRow>, Int> {
+private fun ledgerRows(
+    we: WorkoutExercise,
+    previous: List<WorkEntry>,
+    expanded: Boolean,
+    dropping: Boolean = false
+): Pair<List<LedgerRow>, Int> {
     val entries = we.workEntries()
     val open = we.openGroup() != null
     val rows = mutableListOf<LedgerRow>()
@@ -124,9 +133,9 @@ private fun ledgerRows(we: WorkoutExercise, previous: List<WorkEntry>, expanded:
     repeat(remaining) { k ->
         val previousEntry = previous.getOrNull(paired)
         rows += LedgerRow(entries.size + k + 1, null, previousEntry, if (previousEntry != null) paired + 1 else 0,
-            // While a set is open, its own row is the one in progress; the rest are only planned. A skipped
-            // exercise has no next set until the skip is undone.
-            if (k == 0 && !open && !we.skipped) LedgerState.NEXT else LedgerState.PLANNED)
+            // While a set is open or receiving a drop, its own row is the one in focus; the rest are only planned.
+            // A skipped exercise has no next set until the skip is undone.
+            if (k == 0 && !open && !dropping && !we.skipped) LedgerState.NEXT else LedgerState.PLANNED)
         paired++
     }
     val folded = previous.drop(paired)
@@ -149,12 +158,15 @@ internal fun Modifier.dashedOutline(color: Color) = drawBehind {
  * entry beside the same-unit entry from the last comparable workout. Only saved sets are editable; a drop or
  * rest-pause set opens as one set with its stages.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SetLedger(
     we: WorkoutExercise,
     previous: WorkoutExercise?,
     previousStartedAt: Long?,
     modifier: Modifier = Modifier,
+    /** 1-based working-set ordinal currently receiving a drop in the dock, or null. */
+    dropTargetOrdinal: Int? = null,
     onEdit: (LoggedSet) -> Unit = {},
     onGroup: (String) -> Unit = {}
 ) {
@@ -164,7 +176,7 @@ internal fun SetLedger(
     val warmups = we.sets.filter { it.warmup }
     val previousEntries = previous?.workEntries()?.filter { it.unit == we.entryLoadUnit }.orEmpty()
     var expanded by rememberSaveable(exercise.identity(), previousStartedAt, we.entryLoadUnit) { mutableStateOf(false) }
-    val (rows, folded) = ledgerRows(we, previousEntries, expanded)
+    val (rows, folded) = ledgerRows(we, previousEntries, expanded, dropping = dropTargetOrdinal != null)
     val hasPrevious = previousEntries.isNotEmpty()
     val stacked = LocalDensity.current.fontScale > 1.3f
 
@@ -188,10 +200,11 @@ internal fun SetLedger(
                 color = MaterialTheme.colorScheme.error
             )
         }
-        // The current row's band is one shape behind the rows: when a set is logged it steps down to the next row.
+        // The current row's band is one shape behind the rows: when a set is logged it steps down to the next row,
+        // and while adding a drop it glides back up to the set receiving the drop.
         val band = remember { LedgerBand() }
         val bandColor = MaterialTheme.colorScheme.surfaceContainerHigh
-        val hasCurrent = !stacked && rows.any { it.isCurrent() }
+        val hasCurrent = !stacked && rows.any { it.isCurrent(dropTargetOrdinal) }
         SideEffect { if (!hasCurrent) band.target = null }
         LaunchedEffect(band) { band.run() }
         Column(
@@ -216,22 +229,35 @@ internal fun SetLedger(
             rows.forEach { row ->
                 key(row.ordinal) {
                     val extra = we.targetSets?.let { row.ordinal > it } ?: false
+                    val addingDrop = row.ordinal == dropTargetOrdinal
+                    val current = row.isCurrent(dropTargetOrdinal)
+                    val rowBounds = remember { BringIntoViewRequester() }
+                    LaunchedEffect(addingDrop) { if (addingDrop) rowBounds.bringIntoView() }
                     if (stacked) {
-                        StackedRow("Set ${row.ordinal}", row.previous?.let { row.previousOrdinal to it }, exercise,
-                            row.otherUnit && hasPrevious) {
+                        StackedRow(
+                            "Set ${row.ordinal}",
+                            row.previous?.let { row.previousOrdinal to it },
+                            exercise,
+                            row.otherUnit && hasPrevious,
+                            highlighted = current,
+                            modifier = Modifier.bringIntoViewRequester(rowBounds)
+                        ) {
                             LoggedOrSlot(row, Modifier) { r, m ->
-                                RowToday(r, exercise, extra, stacked = true, onEdit = onEdit, onGroup = onGroup, modifier = m)
+                                RowToday(r, exercise, extra, stacked = true, addingDrop = addingDrop,
+                                    onEdit = onEdit, onGroup = onGroup, modifier = m)
                             }
                         }
                     } else {
-                        TableRow(row.ordinal.toString(), row.isCurrent(), hasPrevious,
+                        TableRow(row.ordinal.toString(), current, hasPrevious,
                             previous = { PreviousCell(row, exercise, it) },
-                            modifier = Modifier.onPlaced {
-                                if (row.isCurrent()) band.target = Offset(it.positionInParent().y, it.size.height.toFloat())
-                            }) {
+                            modifier = Modifier
+                                .bringIntoViewRequester(rowBounds)
+                                .onPlaced {
+                                    if (current) band.target = Offset(it.positionInParent().y, it.size.height.toFloat())
+                                }) {
                             LoggedOrSlot(row, it) { r, m ->
-                                RowToday(r, exercise, extra, stacked = false, onEdit = onEdit, onGroup = onGroup,
-                                    modifier = m.fillMaxWidth())
+                                RowToday(r, exercise, extra, stacked = false, addingDrop = addingDrop,
+                                    onEdit = onEdit, onGroup = onGroup, modifier = m.fillMaxWidth())
                             }
                         }
                     }
@@ -246,8 +272,11 @@ internal fun SetLedger(
     }
 }
 
-/** Whether this row is the one being worked on: the next set, or a drop or rest-pause set still open. */
-private fun LedgerRow.isCurrent() = state == LedgerState.NEXT || (today as? WorkEntry.Group)?.open == true
+/** Whether this row is the one being worked on: receiving a drop, the next set, or an open rest-pause set. */
+private fun LedgerRow.isCurrent(dropTargetOrdinal: Int?) = when {
+    dropTargetOrdinal != null -> ordinal == dropTargetOrdinal
+    else -> state == LedgerState.NEXT || (today as? WorkEntry.Group)?.open == true
+}
 
 /**
  * The band behind the current row. Its first place is taken at once (opening an exercise moves nothing); after that it
@@ -430,11 +459,12 @@ private fun PreviousCell(row: LedgerRow, exercise: Exercise, modifier: Modifier)
 
 @Composable
 private fun RowToday(row: LedgerRow, exercise: Exercise, extra: Boolean, stacked: Boolean,
-    onEdit: (LoggedSet) -> Unit, onGroup: (String) -> Unit, modifier: Modifier = Modifier) {
+    addingDrop: Boolean = false, onEdit: (LoggedSet) -> Unit, onGroup: (String) -> Unit, modifier: Modifier = Modifier) {
     when (val entry = row.today) {
-        is WorkEntry.Single -> TodayCell(entry.set, "Set ${row.ordinal}", extra, exercise, stacked, onEdit, modifier)
+        is WorkEntry.Single -> TodayCell(entry.set, "Set ${row.ordinal}", extra, exercise, stacked, onEdit, modifier,
+            addingDrop = addingDrop)
         is WorkEntry.Group -> GroupRow(entry, "Set ${row.ordinal}", exercise, extra, onOpen = { onGroup(entry.group.id) },
-            modifier = modifier.then(if (stacked) Modifier.fillMaxWidth() else Modifier))
+            modifier = modifier.then(if (stacked) Modifier.fillMaxWidth() else Modifier), addingDrop = addingDrop)
         null -> if (row.state == LedgerState.NEXT || row.state == LedgerState.PLANNED || row.state == LedgerState.LEAVING) {
             val accent = accentText()
             val next = row.state == LedgerState.NEXT || row.state == LedgerState.LEAVING
@@ -464,14 +494,25 @@ private fun RowToday(row: LedgerRow, exercise: Exercise, extra: Boolean, stacked
 }
 
 @Composable
-internal fun TodayCell(set: LoggedSet, label: String, extra: Boolean, exercise: Exercise, stacked: Boolean,
-    onEdit: (LoggedSet) -> Unit, modifier: Modifier = Modifier) {
+internal fun TodayCell(
+    set: LoggedSet,
+    label: String,
+    extra: Boolean,
+    exercise: Exercise,
+    stacked: Boolean,
+    onEdit: (LoggedSet) -> Unit,
+    modifier: Modifier = Modifier,
+    addingDrop: Boolean = false
+) {
     Row(
         modifier.heightIn(min = 56.dp).then(if (stacked) Modifier.fillMaxWidth() else Modifier)
             .clip(MaterialTheme.shapes.small)
             .background(MaterialTheme.colorScheme.surfaceContainerLowest)
             .clickable(onClickLabel = "Edit $label") { onEdit(set) }
-            .semantics(mergeDescendants = true) { contentDescription = "$label: ${setText(set, exercise).spokenUnits()}" }
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$label: ${setText(set, exercise).spokenUnits()}" +
+                    if (addingDrop) ". Adding a drop." else ""
+            }
             .testTag("set-row")
             .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -490,6 +531,13 @@ internal fun TodayCell(set: LoggedSet, label: String, extra: Boolean, exercise: 
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            AnimatedVisibility(
+                visible = addingDrop,
+                enter = Motion.expand(Alignment.Top),
+                exit = Motion.collapse(Alignment.Top)
+            ) {
+                PendingDropLine(Modifier.padding(top = 4.dp))
+            }
         }
         LoggedRowEditMark()
     }
@@ -502,10 +550,23 @@ private fun StackedRow(
     previous: Pair<Int, WorkEntry>?,
     exercise: Exercise?,
     otherUnit: Boolean,
+    highlighted: Boolean = false,
+    modifier: Modifier = Modifier,
     today: @Composable () -> Unit
 ) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(title, style = MaterialTheme.typography.labelLarge, modifier = Modifier.clearAndSetSemantics {})
+    val titleColor by animateColorAsState(
+        if (highlighted) accentText() else MaterialTheme.colorScheme.onSurface,
+        Motion.colourSpec(),
+        label = "stacked-title-colour"
+    )
+    Column(modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelLarge,
+            color = titleColor,
+            fontWeight = if (highlighted) FontWeight.Bold else FontWeight.SemiBold,
+            modifier = Modifier.clearAndSetSemantics {}
+        )
         if (previous != null && exercise != null) {
             val (ordinal, entry) = previous
             Column(Modifier.fillMaxWidth().testTag("previous-set-$ordinal")

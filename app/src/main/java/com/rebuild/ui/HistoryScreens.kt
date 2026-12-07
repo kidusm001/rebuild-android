@@ -904,11 +904,24 @@ private fun HistorySetTable(we: WorkoutExercise, onEdit: (LoggedSet) -> Unit, on
             val label = if (set.warmup) "Warm-up" else "Set $workingIndex"
             val extra = !set.warmup && we.targetSets?.let { workingIndex > it } == true
             if (group != null) {
-                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .clickable(onClickLabel = "Edit $label") { onGroup(group.group.id) }
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = groupDescription(label, group, we.exercise) + if (extra) " Extra set." else ""
+                        }
+                        .testTag("group-row")
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     Text("$workingIndex", style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(28.dp).clearAndSetSemantics { hideFromAccessibility() })
-                    GroupRow(group, label, we.exercise, extra, onOpen = { onGroup(group.group.id) }, modifier = Modifier.weight(1f))
+                    SetWithFollowUps(group, we.exercise, muted = false, modifier = Modifier.weight(1f),
+                        note = if (extra) " · extra" else "")
+                    LoggedRowEditMark()
                 }
                 return@forEach
             }
@@ -917,7 +930,7 @@ private fun HistorySetTable(we: WorkoutExercise, onEdit: (LoggedSet) -> Unit, on
                     .fillMaxWidth()
                     .heightIn(min = 56.dp)
                     .clickable(onClickLabel = "Edit $label") { onEdit(set) }
-                    .semantics(mergeDescendants = true) { contentDescription = "$label: ${setText(set, we.exercise)}" }
+                    .semantics(mergeDescendants = true) { contentDescription = "$label: ${setText(set, we.exercise).spokenUnits()}" }
                     .testTag("set-row")
                     .padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1020,7 +1033,7 @@ internal fun ExerciseHistoryScreen(
     }
     val recordedUnits = env.state.workouts.filter { it.finishedAt != null }
         .flatMap { it.exercises }.filter { it.exercise.identity() == identity }
-        .flatMap { it.sets }.filterNot { it.warmup }.map { it.loadUnit }.distinct()
+        .flatMap { it.workEntries() }.filter { it.counted }.map { it.unit }.distinct()
     var unit by rememberSaveable(identity) { mutableStateOf(recordedUnits.singleOrNull() ?: LoadUnit.KG) }
     val sessions = historySessions(env.state.workouts, identity, unit)
 
@@ -1140,21 +1153,35 @@ private fun HistoryEntryLines(entry: WorkEntry, exercise: Exercise, prominent: B
     val followStyle = if (prominent) MaterialTheme.typography.titleMedium.copy(fontFamily = Numerals, fontFeatureSettings = "tnum")
         else MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum")
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val accent = accentText()
+    val stacked = LocalDensity.current.fontScale > 1.3f
     Column(
         Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = entryText(entry, exercise).spokenUnits() },
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             // One line, shrinking a little if it must: "32.5 kg/DB × 7" never breaks apart at its "×".
-            FitText(loadAndReps(main, exercise), style = valueStyle, modifier = Modifier.weight(1f))
+            FitText(loadRepsText(main, exercise), style = valueStyle, modifier = Modifier.weight(1f))
             RirTag(main)
         }
         after.forEach { stage ->
-            Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(followUpLabel(requireNotNull(method)).lowercase(), style = MaterialTheme.typography.labelMedium, color = muted,
-                    modifier = Modifier.padding(end = 8.dp))
-                FitText(loadAndReps(stage, exercise), style = followStyle, modifier = Modifier.weight(1f))
-                RirTag(stage)
+            val followLine = buildAnnotatedString {
+                withStyle(SpanStyle(color = accent, fontWeight = FontWeight.SemiBold)) {
+                    append("↳ ${followUpLabel(requireNotNull(method))} ")
+                }
+                append(followUpText(stage, main, exercise))
+            }
+            if (stacked) {
+                Column(Modifier.padding(top = 2.dp)) {
+                    FitText(followLine, style = followStyle)
+                    if (stage.rir != null) Text(rirShort(stage), style = MaterialTheme.typography.bodySmall,
+                        color = muted, modifier = Modifier.padding(start = 14.dp))
+                }
+            } else {
+                Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FitText(followLine, style = followStyle, modifier = Modifier.weight(1f))
+                    RirTag(stage)
+                }
             }
         }
         if (entry is WorkEntry.Group && entry.open) {
@@ -1162,9 +1189,6 @@ private fun HistoryEntryLines(entry: WorkEntry, exercise: Exercise, prominent: B
         }
     }
 }
-
-private fun loadAndReps(set: LoggedSet, exercise: Exercise): String =
-    "${loadText(set.amount, set.loadUnit, set.plates, exercise)} × ${set.reps}"
 
 @Composable
 private fun RirTag(set: LoggedSet) {

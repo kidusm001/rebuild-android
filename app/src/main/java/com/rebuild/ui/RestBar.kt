@@ -297,10 +297,11 @@ internal fun RestBar(
                             )
                         }
                     }
-                    // Tactile raised pill button for +30 s: unmistakable physical keycap beside Skip.
+                    // Tactile raised pill button for +30 s (+10 s during a short pause): unmistakable physical keycap beside Skip.
+                    val stepSeconds = if (pause) 10 else 30
                     if (remaining > 0) {
                         FilledTonalButton(
-                            onClick = { adjust(30_000) },
+                            onClick = { adjust(stepSeconds * 1000L) },
                             enabled = !env.runner.looksBusy(),
                             colors = ButtonDefaults.filledTonalButtonColors(
                                 containerColor = addFill,
@@ -310,10 +311,10 @@ internal fun RestBar(
                             modifier = Modifier
                                 .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .heightIn(min = 48.dp)
-                                .semantics { contentDescription = "Add 30 seconds" }
+                                .semantics { contentDescription = "Add $stepSeconds seconds" }
                         ) {
                             Text(
-                                if (compact) "+30" else "+30 s",
+                                if (compact) "+$stepSeconds" else "+$stepSeconds s",
                                 style = MaterialTheme.typography.labelLarge,
                                 maxLines = 1,
                                 softWrap = false
@@ -340,13 +341,14 @@ internal fun RestBar(
                             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .heightIn(min = 48.dp)
                             .semantics {
-                                contentDescription = if (remaining > 0) "Skip rest" else "Dismiss rest"
+                                val noun = if (pause) "pause" else "rest"
+                                contentDescription = if (remaining > 0) "Skip $noun" else "Dismiss $noun"
                             }
                     ) { Text(if (remaining > 0) "Skip" else "Dismiss", maxLines = 1, softWrap = false) }
                     IconButton(onClick = { options = true }, modifier = Modifier.size(48.dp)) {
                         RebuildIcon(
                             R.drawable.ic_ellipsis_vertical,
-                            contentDescription = "Rest options",
+                            contentDescription = if (pause) "Pause options" else "Rest options",
                             tint = mutedInk
                         )
                     }
@@ -398,7 +400,7 @@ internal fun RestBar(
     if (editing) {
         // The platform's minute and second wheels; 0:00 ends the rest.
         DurationPickerDialog(
-            title = "Rest time remaining",
+            title = if (pause) "Pause time remaining" else "Rest time remaining",
             initialSeconds = remaining,
             maxSeconds = REST_SECONDS_RANGE.last,
             allowBlank = false,
@@ -454,9 +456,10 @@ private fun RestOptionsDialog(
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             when {
+                                exerciseName != null && pause -> "Short pause · $exerciseName"
                                 exerciseName != null -> "After $exerciseName"
                                 remaining > 0 -> if (pause) "Pause remaining" else "Rest remaining"
-                                else -> if (pause) "The pause is over." else "Rest is complete."
+                                else -> if (pause) "Pause over" else "Rest is complete."
                             },
                             style = instrumentEyebrowStyle(),
                             color = emberMuted,
@@ -514,15 +517,17 @@ private fun RestOptionsDialog(
                             Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
                         }
                     }
+                    val stepSeconds = if (pause) 10 else 30
+                    val stepMs = stepSeconds * 1000L
                     if (largeText) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            StepButton("−30 s", "Subtract 30 seconds", "rest-options-minus-30", -30_000, Modifier.fillMaxWidth())
-                            StepButton("+30 s", "Add 30 seconds", "rest-options-plus-30", 30_000, Modifier.fillMaxWidth())
+                            StepButton("−$stepSeconds s", "Subtract $stepSeconds seconds", "rest-options-minus-30", -stepMs, Modifier.fillMaxWidth())
+                            StepButton("+$stepSeconds s", "Add $stepSeconds seconds", "rest-options-plus-30", stepMs, Modifier.fillMaxWidth())
                         }
                     } else {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            StepButton("−30 s", "Subtract 30 seconds", "rest-options-minus-30", -30_000, Modifier.weight(1f))
-                            StepButton("+30 s", "Add 30 seconds", "rest-options-plus-30", 30_000, Modifier.weight(1f))
+                            StepButton("−$stepSeconds s", "Subtract $stepSeconds seconds", "rest-options-minus-30", -stepMs, Modifier.weight(1f))
+                            StepButton("+$stepSeconds s", "Add $stepSeconds seconds", "rest-options-plus-30", stepMs, Modifier.weight(1f))
                         }
                     }
 

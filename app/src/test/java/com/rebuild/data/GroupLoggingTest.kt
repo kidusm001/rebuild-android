@@ -289,8 +289,8 @@ class GroupLoggingTest {
         assertEquals(EntrySuggestion(previous.sets[0], PrefillSource.LAST_TIME),
             nextEntrySuggestion(empty, previous, LoadUnit.KG, null))
         val one = we(listOf(set("t1", 41.0, 9)))
-        assertEquals("a previous drop set is never offered as a normal set",
-            EntrySuggestion(one.sets[0], PrefillSource.THIS_WORKOUT), nextEntrySuggestion(one, previous, LoadUnit.KG, null))
+        assertEquals("a previous drop set's first stage was a normal set and prefills set 2",
+            EntrySuggestion(previous.sets[1], PrefillSource.LAST_TIME), nextEntrySuggestion(one, previous, LoadUnit.KG, null))
         assertEquals(EntrySuggestion(previous.sets[1], PrefillSource.LAST_TIME),
             nextEntrySuggestion(one, previous, LoadUnit.KG, SetMethod.DROP))
         assertEquals("a different method never pairs with last time's stages",
@@ -298,6 +298,17 @@ class GroupLoggingTest {
             nextEntrySuggestion(one, previous, LoadUnit.KG, SetMethod.REST_PAUSE))
         assertEquals("units are never mixed", EntrySuggestion(previous.sets[4], PrefillSource.LAST_TIME),
             nextEntrySuggestion(empty, previous, LoadUnit.PLATES, null))
+        // A drop onto today's set 2 pairs with last time's set 2 drop stage 1 and stage 2, never guessing stage 3.
+        val twoPlain = we(listOf(set("t1", 41.0, 9), set("t2", 36.0, 9)))
+        assertEquals(EntrySuggestion(previous.sets[2], PrefillSource.LAST_TIME),
+            dropEntrySuggestion(twoPlain, previous, LoadUnit.KG))
+        val twoWithDrop = we(listOf(set("t1", 41.0, 9), set("t2a", 36.0, 9, "td"), set("t2b", 26.0, 8, "td")),
+            listOf(SetGroup("td", SetMethod.DROP, 10)))
+        assertEquals(EntrySuggestion(previous.sets[3], PrefillSource.LAST_TIME),
+            dropEntrySuggestion(twoWithDrop, previous, LoadUnit.KG))
+        // Set 3 right after set 2 + drop uses set 2's own main set (36 kg), never stale set 1 (41 kg) or the drop (26 kg).
+        assertEquals(EntrySuggestion(twoWithDrop.sets[1], PrefillSource.THIS_WORKOUT),
+            nextEntrySuggestion(twoWithDrop, previous, LoadUnit.KG, null))
 
         val openDrop = we(listOf(set("t1", 41.0, 9), set("t2a", 36.0, 9, "td")), listOf(SetGroup("td", SetMethod.DROP)))
         assertEquals(EntrySuggestion(previous.sets[2], PrefillSource.LAST_TIME),

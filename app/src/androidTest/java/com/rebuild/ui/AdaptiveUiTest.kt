@@ -344,7 +344,7 @@ class AdaptiveUiTest {
                 assertFalse("$a $ra and $b $rb must not overlap", ra.intersect(rb).let { it.width > 1 && it.height > 1 })
             }
         }
-        listOf("Add 30 seconds", "Skip rest", "Rest options").forEach { label ->
+        listOf("Add 10 seconds", "Skip pause", "Pause options").forEach { label ->
             val node = rule.onNodeWithContentDescription(label).assertIsDisplayed().fetchSemanticsNode()
             assertTrue("$label needs a 48dp hit region", node.touchBoundsInRoot.width >= 144 && node.touchBoundsInRoot.height >= 144)
         }
