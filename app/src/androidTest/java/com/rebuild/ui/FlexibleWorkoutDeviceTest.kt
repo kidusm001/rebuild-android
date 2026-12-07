@@ -463,7 +463,7 @@ class FlexibleWorkoutDeviceTest {
         clickFinish()
         assertDialogShows("Finish partial workout")
         rule.onNodeWithTag("finish-short-toggle").performClick()
-        rule.onNodeWithText("Machine chest press: 0 of 2", substring = true).assertExists()
+        rule.onNodeWithContentDescription("Machine chest press: 0 of 2", substring = true).assertExists()
         // Real working sets, wherever they are, make counting it a choice; it is never made for the user.
         rule.onNodeWithTag("count-for-week").performScrollTo().assertIsOff().performClick()
         rule.onNodeWithTag("count-for-week").assertIsOn()
@@ -643,7 +643,7 @@ class FlexibleWorkoutDeviceTest {
         clickFinish()
         assertDialogShows("Finish partial workout")
         rule.onNodeWithTag("finish-short-toggle").performClick()
-        rule.onNodeWithText("Machine chest press: 0 of 2 (skipped)", substring = true).assertExists()
+        rule.onNodeWithContentDescription("Machine chest press: 0 of 2 (skipped)", substring = true).assertExists()
         rule.onNodeWithTag("count-for-week").assertDoesNotExist()
         rule.onNodeWithTag("dialog-cancel").performClick()
         rule.waitForIdle()
@@ -690,7 +690,8 @@ class FlexibleWorkoutDeviceTest {
         val added = addFacePull(repo, expectedCount = 8)
         details()
         rule.onNodeWithTag("edit-goal").performScrollTo().performClick()
-        assertDialogShows("Goal and rest · Cable face pull")
+        assertDialogShows("Goal and rest")
+        assertDialogShows("Cable face pull")
         assertEquals("", editable("goal-sets"))
         assertEquals("1:30", editable("goal-rest"))
         rule.onNodeWithText("Suggested 1:30 · default", useUnmergedTree = true).assertExists()
@@ -776,7 +777,8 @@ class FlexibleWorkoutDeviceTest {
         rule.onNodeWithTag("history-add-exercise").performClick()
         pick("lunge", "lunge-db")
         // Nothing settles how its reps are counted, so the user says; Rebuild never converts reps.
-        assertDialogShows("How do you count Dumbbell reverse lunge reps?")
+        assertDialogShows("How do you count reps?")
+        assertDialogShows("Dumbbell reverse lunge")
         rule.onNodeWithTag("per-leg-yes").performClick()
         rule.waitUntil(5_000) { repo.state.value.workouts.single().exercises.size == 8 }
         assertDialogShows("Add a missed set")
@@ -907,7 +909,8 @@ class FlexibleWorkoutDeviceTest {
         hideKeyboard()
         details()
         rule.onNodeWithTag("edit-goal").performScrollTo().performClick()
-        rule.onNodeWithText("Goal and rest · Cable face pull").assertExists()
+        assertDialogShows("Goal and rest")
+        assertDialogShows("Cable face pull")
         // Large text stacks the rep range so each field keeps its whole label. Layout bounds, not clipped ones: on a
         // shorter window the high end starts below the dialog's scrolling viewport until it is scrolled to.
         val low = layoutBounds("goal-min")
@@ -1025,7 +1028,8 @@ class FlexibleWorkoutDeviceTest {
         launch(repo)
         rule.onNodeWithText("Plan", substring = false).performClick()
         rule.onNodeWithTag("plan-addition-add-face").scrollClearOfChrome(rule).performClick()
-        assertDialogShows("Cable face pull · Upper")
+        assertDialogShows("Edit in Upper")
+        rule.onAllNodes(hasText("Cable face pull") and hasAnyAncestor(isDialog())).onFirst().assertIsDisplayed()
         rule.onNodeWithText("Same movement").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("Reverse pec deck").performScrollTo().performClick()
         rule.onNodeWithTag("plan-addition-save").performClick()

@@ -692,22 +692,30 @@ internal fun CheckRow(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    supporting: String? = null
+    supporting: String? = null,
+    tonal: Boolean = false
 ) {
+    val fill = if (checked) MaterialTheme.colorScheme.secondaryContainer else tonalFill()
     Row(
         modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
+            .then(if (tonal) Modifier.clip(MaterialTheme.shapes.medium).background(fill) else Modifier)
             .toggleable(checked, enabled = enabled, role = Role.Checkbox, onValueChange = onCheckedChange)
-            .padding(vertical = 12.dp),
+            .padding(horizontal = if (tonal) 14.dp else 0.dp, vertical = 12.dp),
         // The box sits on the first line, so a long label never floats it to the middle of a paragraph.
         verticalAlignment = Alignment.Top
     ) {
         Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
         Column(Modifier.padding(start = 12.dp)) {
-            Text(text)
+            if (tonal) Text(text, color = MaterialTheme.colorScheme.onSurface)
+            else Text(text)
             if (supporting != null) {
-                Text(supporting, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    supporting,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
@@ -868,6 +876,7 @@ internal fun OrderBadge(number: Int, met: Boolean = false, emphasized: Boolean =
     val background = when {
         met -> colors.tertiaryContainer
         emphasized -> SignalAmber // a small marker, not a large fill: full signal amber in both themes
+        LocalDialogSlot.current != DialogSlot.NONE -> colors.surfaceContainer
         else -> colors.surfaceContainerHighest
     }
     // Grows with the text so the number never clips at large font sizes.

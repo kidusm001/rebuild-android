@@ -27,11 +27,10 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -265,7 +264,7 @@ private fun ExerciseLibraryContent(
                 .testTag("library-results"),
             state = listState,
             contentPadding = remember(underHeader, underBottom, density) {
-                UnderHeaderPadding(PaddingValues(horizontal = 16.dp, vertical = 8.dp), underHeader, density, underBottom)
+                UnderHeaderPadding(PaddingValues(horizontal = 20.dp, vertical = 8.dp), underHeader, density, underBottom)
             }
         ) {
             with(InsideScope(this, inside)) {
@@ -353,18 +352,25 @@ private fun ExerciseLibraryContent(
         }
         item {
             FlowRow(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 itemVerticalAlignment = Alignment.CenterVertically
             ) {
                 Text(countLabel(results.size, "exercise"), style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 SecondaryButton(onClick = onAdd, icon = R.drawable.ic_plus) { Text("New exercise") }
             }
-            HorizontalDivider()
         }
         if (results.isEmpty()) item {
-            Column(Modifier.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Text("No exercises match.", style = MaterialTheme.typography.bodyLarge)
                 Text("Try another name or add a custom exercise.", style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -375,13 +381,31 @@ private fun ExerciseLibraryContent(
                 }
             }
         }
-        items(results, key = { it.id }) { exercise ->
+        val lastResult = results.lastIndex
+        itemsIndexed(results, key = { _, it -> it.id }) { index, exercise ->
             // Choosing one that is already there opens it instead of adding it twice.
             val metadata = libraryRowMetadata(exercise) + if (exercise.id in marked) " · $markedLabel" else ""
-            ListRow(exercise.name, supporting = metadata, label = "${exercise.name}, $metadata",
-                modifier = Modifier.testTag("library-${exercise.id}"), onClick = { onChoose(exercise) })
-            // A long flat list of two-line rows: the hairlines show where one exercise ends and the next begins.
-            HorizontalDivider()
+            val scheme = MaterialTheme.colorScheme
+            Row(
+                Modifier
+                    .padding(top = if (index > 0) 2.dp else 0.dp)
+                    .fillMaxWidth()
+                    .heightIn(min = 60.dp)
+                    .clip(groupShape(index, lastResult))
+                    .background(scheme.surfaceContainerLowest)
+                    .testTag("library-${exercise.id}")
+                    .clickable(role = Role.Button, onClick = { onChoose(exercise) })
+                    .clearAndSetSemantics { contentDescription = "${exercise.name}, $metadata" }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(exercise.name, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface)
+                    Text(metadata, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                }
+                RebuildIcon(R.drawable.ic_chevron_right, contentDescription = null, tint = scheme.onSurfaceVariant)
+            }
         }
             }
         }
@@ -528,7 +552,7 @@ internal fun LoadUnitSelector(
     // One choice from a small set: pills in a tonal track; the chosen one is filled ink (amber in dark).
     val colors = MaterialTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().clip(CircleShape).background(colors.surfaceContainerHigh).padding(4.dp).selectableGroup(),
+        Modifier.fillMaxWidth().clip(CircleShape).background(tonalFill()).padding(4.dp).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         options.forEach { option ->
