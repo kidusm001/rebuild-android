@@ -116,7 +116,14 @@ import com.rebuild.domain.dropTarget
 import com.rebuild.domain.workEntries
 import com.rebuild.domain.EntrySuggestion
 import com.rebuild.domain.asksPerLeg
-import com.rebuild.domain.nextAfter
+import com.rebuild.domain.nextFor
+import com.rebuild.domain.upNextInRound
+import com.rebuild.domain.circuitOf
+import com.rebuild.domain.currentRound
+import com.rebuild.domain.roundsOf
+import com.rebuild.domain.noun
+import com.rebuild.domain.turns
+import com.rebuild.domain.movedKeepingCircuits
 import com.rebuild.domain.planSourceOf
 import com.rebuild.domain.LoadUnit
 import com.rebuild.domain.LoadingType
@@ -367,8 +374,9 @@ internal fun WorkoutScreen(
                     if (it == EnterExitState.PostExit) 0f else 1f
                 }
                 val leaving = transition.targetState == EnterExitState.PostExit
-                // Next passes over exercises skipped today; they stay one tap away in the rail.
-                val next = workout.nextAfter(index)
+                // Next passes over exercises skipped today (they stay one tap away in the rail) and, in a superset or
+                // circuit, follows its rotation.
+                val next = workout.nextFor(shown.id)
                 val onNext: (() -> Unit)? = next?.let { n -> { select(n.id) } }
                 ExerciseFocus(
                     env, workout, shown, index, drafts, onNext, nextName = next?.exercise?.name,
@@ -504,6 +512,14 @@ private fun ExerciseRail(
     val scope = rememberCoroutineScope()
     var menuFor by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<String?>(null) }
+    var linking by remember { mutableStateOf<String?>(null) }
+    val circuitLists = workout.circuits.map { it.memberIds }
+    /** Whether a one-step move of [id] would change anything, given that circuits stay together. */
+    fun canStep(id: String, by: Int): Boolean {
+        val at = saved.indexOf(id)
+        val to = at + by
+        return to in saved.indices && movedKeepingCircuits(saved, circuitLists, at, to) != saved
+    }
     // A save that lands while a pill is held or settling waits for it to finish, then shows: the strip never keeps an
     // order older than what's saved (say a quick "Move later" from the menu while the hold is still settling).
     var savedWhileDragging by remember { mutableStateOf(false) }
@@ -577,9 +593,13 @@ private fun ExerciseRail(
             // after it. Hold the strip where it is instead: only the pills trade places.
             val first = listState.firstVisibleItemIndex
             val offset = listState.firstVisibleItemScrollOffset
-            order = others.toMutableList().apply { add(to, id) }
-            listState.requestScrollToItem(first, offset)
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            // A superset or circuit stays together: a member moves only among its own, anything else passes it whole.
+            val next = movedKeepingCircuits(order, workout.circuits.map { it.memberIds }, from, to)
+            if (next != order) {
+                order = next
+                listState.requestScrollToItem(first, offset)
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
         }
     }
 
@@ -739,20 +759,29 @@ private fun ExerciseRail(
                         )
                     }
             ) {
+                CircuitBacking(order, workout.circuits, ex.id) {
                 ExercisePill(index, workout.exercises.size, ex, selected = workout.exercises.indexOf(ex) == focusedIndex,
                     watch = watch?.takeIf { it.exerciseId == ex.id }, lifted = lifted, marked = menuFor == ex.id,
+                    circuitNote = circuitSpoken(workout, ex),
                     actions = listOfNotNull(
                         CustomAccessibilityAction("Move earlier") { move(ex.id, saved.indexOf(ex.id) - 1) }
-                            .takeIf { saved.indexOf(ex.id) > 0 },
+                            .takeIf { canStep(ex.id, -1) },
                         CustomAccessibilityAction("Move later") { move(ex.id, saved.indexOf(ex.id) + 1) }
-                            .takeIf { saved.indexOf(ex.id) < saved.lastIndex },
+                            .takeIf { canStep(ex.id, 1) },
                         CustomAccessibilityAction("Switch exercise") { switchExercise(ex) },
+                        CustomAccessibilityAction(if (workout.circuitOf(ex.id) == null) "Superset with…" else
+                            "${workout.circuitOf(ex.id)!!.noun} options") { linking = ex.id; true }
+                            .takeIf { workout.circuitOf(ex.id) != null || workout.canLink(ex) },
                         CustomAccessibilityAction(removeLabel(ex)) { removeFromToday(ex) }
                     )) { if (heldTap) heldTap = false else onSelect(ex.id) }
+                }
                 if (menuFor == ex.id) ExerciseHoldMenu(
                     we = ex,
-                    canMoveEarlier = saved.indexOf(ex.id) > 0,
-                    canMoveLater = saved.indexOf(ex.id) < saved.lastIndex,
+                    circuitLabel = workout.circuitOf(ex.id)?.let { "${it.noun} options…" }
+                        ?: "Superset with…".takeIf { workout.canLink(ex) },
+                    onCircuit = { menuFor = null; linking = ex.id },
+                    canMoveEarlier = canStep(ex.id, -1),
+                    canMoveLater = canStep(ex.id, 1),
                     busy = env.runner.looksBusy(),
                     switchBlocked = switchBlockedReason(ex, watch),
                     blocked = removeBlocked(ex, watch),
@@ -801,6 +830,9 @@ private fun ExerciseRail(
     removing?.let { id -> byId[id] }?.let { we ->
         RemoveEntryDialog(env, workout, we, onDismiss = { removing = null })
     }
+    linking?.let { id -> byId[id] }?.let { we ->
+        CircuitDialog(env, workout, we, onDismiss = { linking = null })
+    }
 }
 
 /**
@@ -841,6 +873,9 @@ private fun removeLabel(we: WorkoutExercise): String = when {
 @Composable
 private fun ExerciseHoldMenu(
     we: WorkoutExercise,
+    /** "Superset with…", or the options of the superset or circuit it's in; null when it can't be linked. */
+    circuitLabel: String?,
+    onCircuit: () -> Unit,
     canMoveEarlier: Boolean,
     canMoveLater: Boolean,
     busy: Boolean,
@@ -887,6 +922,11 @@ private fun ExerciseHoldMenu(
             leadingIcon = { RebuildIcon(R.drawable.ic_refresh_cw, contentDescription = null) },
             modifier = Modifier.testTag("hold-switch")
         )
+        if (circuitLabel != null) DropdownMenuItem(
+            text = { Text(circuitLabel) }, enabled = !busy, onClick = onCircuit,
+            leadingIcon = { RebuildIcon(R.drawable.ic_plus, contentDescription = null) },
+            modifier = Modifier.testTag("hold-circuit")
+        )
         val back = !we.optional && we.skipped
         DropdownMenuItem(
             text = {
@@ -922,6 +962,8 @@ private fun ExercisePill(
     liftAmount: () -> Float = { 1f },
     /** Its hold menu is open: the amber edge, at rest (no scale, no shadow), says which pill the menu is for. */
     marked: Boolean = false,
+    /** Spoken after the progress: ", superset with Row, round 2 of 3", or nothing. */
+    circuitNote: String = "",
     actions: List<CustomAccessibilityAction> = emptyList(),
     onClick: () -> Unit
 ) {
@@ -959,7 +1001,7 @@ private fun ExercisePill(
                 indication = com.rebuild.ui.theme.FocusHighlight, onClick = onClick)
             .semantics {
                 contentDescription = "Exercise ${index + 1} of $count: ${we.exercise.name}, " +
-                    we.progressDescription() + progress
+                    we.progressDescription() + progress + circuitNote
                 if (actions.isNotEmpty()) customActions = actions
             }
             .testTag("exercise-chip-$index"),
@@ -1053,6 +1095,7 @@ private fun ExerciseFocus(
     var editingGoal by rememberSaveable(we.id) { mutableStateOf(false) }
     var savingToPlan by rememberSaveable(we.id) { mutableStateOf(false) }
     var removing by rememberSaveable(we.id) { mutableStateOf(false) }
+    var linkingHere by rememberSaveable(we.id) { mutableStateOf(false) }
     var details by rememberSaveable(we.id) { mutableStateOf(false) }
     var choosingUnit by rememberSaveable(we.id) { mutableStateOf(false) }
     var unitError by rememberSaveable(we.id) { mutableStateOf<String?>(null) }
@@ -1084,6 +1127,43 @@ private fun ExerciseFocus(
                 onSelect(it.exerciseId)
             } }
             DockKind.SKIPPED -> SkippedPanel(env, workout, we, nextName, onNext, onFinish)
+            DockKind.NEXT_IN_ROUND -> {
+                val upNext = workout.upNextInRound(we.id)
+                val circuit = workout.circuitOf(we.id)
+                if (upNext != null && circuit != null) {
+                    val roundDone = upNext.turns() >= we.turns()
+                    val round = workout.currentRound(circuit)
+                    val rounds = workout.roundsOf(circuit)
+                    // Values never split from their words, even at 200% text.
+                    val status = if (roundDone) "Round\u00A0${round - 1}\u00A0of\u00A0$rounds done"
+                        else "${circuit.noun} · round\u00A0$round\u00A0of\u00A0$rounds"
+                    val target = if (measured) null else we.dropTarget(we.entryLoadUnit)
+                    val targetOrdinal = target?.let { we.workEntries().indexOf(it) + 1 }
+                    NextInRoundPanel(
+                        status = status,
+                        nextName = upNext.exercise.name,
+                        onNext = { onSelect(upNext.id) },
+                        dropLabel = target?.let { "Add drop" },
+                        dropDescription = targetOrdinal?.let { "Add a drop to set $it" },
+                        onDrop = {
+                            draft.extra = true
+                            draft.mode = EntryMode.DROP
+                            draft.fill(suggestionFor(EntryMode.DROP))
+                        },
+                        onAnother = {
+                            draft.extra = true
+                            if (!measured) {
+                                draft.mode = EntryMode.NORMAL
+                                draft.fill(suggestionFor(EntryMode.NORMAL))
+                            }
+                        },
+                        // A round's rest is already running once the round is over; mid-round this exercise may rest.
+                        onRest = if (roundDone || env.state.restTimer != null) null else {
+                            { env.runner.run(Action.StartRest(newId(), workout.id, we.id, env.clock())) }
+                        }
+                    )
+                }
+            }
             DockKind.MEASURED_ENTRY -> MeasuredEntryPanel(env, workout, we, draft.extra,
                 onCancelExtra = { draft.extra = false }, onGoTo = onSelect, viewportHeight = viewportHeight,
                 onFocusChange = onEntryFocus)
@@ -1112,11 +1192,14 @@ private fun ExerciseFocus(
         }
     }
 
+    // Mid-round in a superset or circuit, the member up next takes the entry's place until another set is asked for.
+    val upNextInRound = workout.upNextInRound(we.id)
     val kind = when {
         openElsewhere != null -> DockKind.OPEN_ELSEWHERE
         timingElsewhere != null -> DockKind.TIMING_ELSEWHERE
         watchHere -> DockKind.MEASURED_ENTRY
         we.showsSkipped() -> DockKind.SKIPPED
+        upNextInRound != null && !draft.extra -> DockKind.NEXT_IN_ROUND
         measured && (!targetMet || draft.extra) -> DockKind.MEASURED_ENTRY
         measured -> DockKind.MEASURED_MET
         !targetMet || draft.extra || open != null -> DockKind.ENTRY
@@ -1234,6 +1317,14 @@ private fun ExerciseFocus(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.testTag("target-line")
                     )
+                    circuitLine(workout, we)?.let { line ->
+                        Text(
+                            line,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("circuit-line")
+                        )
+                    }
                     if (we.entryLoadUnit == LoadUnit.PLATES) Text(
                         "Compare plates only on the same machine.",
                         style = MaterialTheme.typography.bodySmall,
@@ -1285,7 +1376,8 @@ private fun ExerciseFocus(
                                 onSaveToPlan = { savingToPlan = true },
                                 onRemove = { removing = true },
                                 // Skipping moves on to the next exercise still to do, as Next would.
-                                onSkipped = { onNext?.invoke() }
+                                onSkipped = { onNext?.invoke() },
+                                onCircuit = { linkingHere = true }
                             )
                         }
                     }
@@ -1317,6 +1409,7 @@ private fun ExerciseFocus(
     if (adjusting && !we.optional) AdjustTodayDialog(env, workout, we, onDismiss = { adjusting = false })
     if (editingGoal && we.optional) EntryGoalDialog(env, workout, we, onDismiss = { editingGoal = false })
     if (removing && we.optional) RemoveEntryDialog(env, workout, we, onDismiss = { removing = false })
+    if (linkingHere) CircuitDialog(env, workout, we, onDismiss = { linkingHere = false })
     val template = env.state.scheduledRoutine(workout.phase, workout.templateId)
     if (savingToPlan && we.optional && template != null) {
         PlanAdditionDialog(env, workout.phase, template, we.exercise.id, existing = null, source = we,
@@ -1832,7 +1925,8 @@ internal fun DiscardWorkoutDialog(env: AppEnv, workout: Workout, onDismiss: () -
 
 
 /** What the dock shows: the entry or what takes its place. Each kind is a new surface; within one, it updates. */
-private enum class DockKind { OPEN_ELSEWHERE, TIMING_ELSEWHERE, SKIPPED, MEASURED_ENTRY, MEASURED_MET, ENTRY, TARGET_MET }
+private enum class DockKind { OPEN_ELSEWHERE, TIMING_ELSEWHERE, SKIPPED, NEXT_IN_ROUND, MEASURED_ENTRY, MEASURED_MET, ENTRY,
+    TARGET_MET }
 
 /** One dock face with what it was drawn from, so a face leaving keeps drawing as it was while the next covers it. */
 private class DockFace(

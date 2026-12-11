@@ -1,6 +1,7 @@
 # Plan: circuits and supersets
 
-Status: **reviewed; decisions made**. An independent review against the code found 4 blockers, 9 major and 9 minor
+Status: **implemented** on `feat/circuits-supersets` (see *As built* at the end). Earlier status: **reviewed;
+decisions made**. An independent review against the code found 4 blockers, 9 major and 9 minor
 issues, and all of them are folded in below (see *Review log*). The user answered every open question (see
 *Decisions*). Nothing is implemented.
 
@@ -396,3 +397,26 @@ findings and how they were resolved:
   - Wrap motion direction, the backing colour role, non-breaking spaces, and the icon tests are specified.
   - The "byte-identical" test normalises IDs.
   - The release-note warning about backups is added.
+
+## As built (where the implementation differs from this plan)
+
+- **Contiguity.** The reducer keeps every circuit together (drag, hold-menu moves, reorder dialog and link all go
+  through `movedKeepingCircuits`), and validation never checks it, as planned. Readers draw a block's backing only
+  where members sit together.
+- **`RestTimer.circuitId`.** It's validated by shape only (any ID or null), not "a circuit of the active workout".
+  Unlinking a circuit while its round rest runs turns that rest into a plain one, and the rest bar falls back to
+  the exercise's own length.
+- **Icons.** No new glyph. "Superset with…" and the superset's options use the existing `ic_plus`.
+- **Routine editor.** The plan's link toggle between every pair of rows would have doubled the list's height. Instead,
+  there's one "Superset or circuit" button under the list. It opens a dialog of checkbox rows with the round rest, and
+  each block's quiet header reopens it.
+- **Plan tab.** The link lives in each exercise's edit dialog ("Superset with…" or "Superset options…"), and a quiet
+  header row over each block reopens it. Members move within the block in Plan's reorder.
+  `MovePlannedCircuit` exists in the reducer but has no UI yet.
+- **Next in round.** It's `DockKind.NEXT_IN_ROUND` with Add drop, "Another set" and a quiet "Start rest" (hidden
+  once a rest is running). Once the round is over it reads "Round N of M done" with Next to the round's first member.
+- **Receipt and widget rows.** Unchanged. Only the widget's rest wording follows the rotation.
+- **Not done yet:**
+  - The routine detail screen doesn't mark supersets.
+  - The Robolectric screenshot tour has no circuit states yet.
+  - Saving a group made during a workout to the plan (slice 6).

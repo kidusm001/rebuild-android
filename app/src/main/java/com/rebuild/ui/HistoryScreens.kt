@@ -1,5 +1,9 @@
 package com.rebuild.ui
 
+import com.rebuild.domain.circuitOf
+import com.rebuild.domain.noun
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Color
@@ -434,6 +438,7 @@ internal fun WorkoutDetailScreen(env: AppEnv, workout: Workout, onBack: () -> Un
     var addingExercise by rememberSaveable(workout.id) { mutableStateOf(false) }
     var askingPerLeg by rememberSaveable(workout.id) { mutableStateOf<String?>(null) }
     var removingEntry by rememberSaveable(workout.id) { mutableStateOf<String?>(null) }
+    var linkingEntry by rememberSaveable(workout.id) { mutableStateOf<String?>(null) }
     var notice by rememberSaveable(workout.id) { mutableStateOf<String?>(null) }
     // An exercise to bring into view: one picked again, or one just added once it appears.
     var revealEntry by rememberSaveable(workout.id) { mutableStateOf<String?>(null) }
@@ -513,6 +518,21 @@ internal fun WorkoutDetailScreen(env: AppEnv, workout: Workout, onBack: () -> Un
             items(workout.exercises, key = { "exercise/${it.id}" }) { we ->
                 val measured = we.exercise.measured
                 var noteOpen by rememberSaveable(we.id) { mutableStateOf(false) }
+                // A superset or circuit opens with one quiet header: who, the rounds done, the rest after each.
+                workout.circuitOf(we.id)?.takeIf { it.memberIds.first() == we.id }?.let { circuit ->
+                    Text(
+                        circuitLine(workout, we)?.let { line ->
+                            "${circuit.noun} · " + line.substringAfter(" · ")
+                        }.orEmpty(),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = accentText(),
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp)
+                            .clickable(enabled = !env.runner.busy, role = Role.Button,
+                                onClickLabel = "${circuit.noun} options") { linkingEntry = we.id }
+                            .wrapContentHeight(Alignment.CenterVertically)
+                            .testTag("history-circuit-${circuit.id}")
+                    )
+                }
                 // Each exercise is a card: header, its sets, its note.
                 ChartCard(Modifier.padding(top = 4.dp)) {
                     HistoryExerciseHeader(
@@ -530,6 +550,9 @@ internal fun WorkoutDetailScreen(env: AppEnv, workout: Workout, onBack: () -> Un
                             editingExercise = we.id
                         },
                         onAddNote = { noteOpen = true },
+                        circuitLabel = workout.circuitOf(we.id)?.let { "${it.noun} options" }
+                            ?: "Superset with…".takeIf { workout.canLink(we) },
+                        onCircuit = { linkingEntry = we.id },
                         // Only exercises added to this workout can be taken out; planned ones keep their target.
                         onRemove = if (we.optional && workout.exercises.size > 1) {
                             { removingEntry = we.id }
@@ -599,6 +622,10 @@ internal fun WorkoutDetailScreen(env: AppEnv, workout: Workout, onBack: () -> Un
     workout.exercises.find { it.id == removingEntry }?.let { entry ->
         RemoveEntryDialog(env, workout, entry, onDismiss = { removingEntry = null })
     }
+    // A correction of this workout only: nothing logged changes, and no rest starts or stops.
+    workout.exercises.find { it.id == linkingEntry }?.let { entry ->
+        CircuitDialog(env, workout, entry, onDismiss = { linkingEntry = null })
+    }
     val target = leaving
     if (target != null) {
         UnsavedNotesDialog(
@@ -653,7 +680,9 @@ private fun HistoryExerciseHeader(
     onOpenHistory: () -> Unit,
     onAddMissed: () -> Unit,
     onAddNote: () -> Unit,
-    onRemove: (() -> Unit)?
+    onRemove: (() -> Unit)?,
+    circuitLabel: String? = null,
+    onCircuit: () -> Unit = {}
 ) {
     val name = we.exercise.name
     val loading = recordedLoadingDescription(we)
@@ -704,6 +733,14 @@ private fun HistoryExerciseHeader(
                     leadingIcon = { RebuildIcon(R.drawable.ic_notebook_pen, contentDescription = null) },
                     modifier = Modifier.testTag("edit-exercise-note")
                         .semantics { contentDescription = "Add exercise note for $name" }
+                )
+                if (circuitLabel != null) DropdownMenuItem(
+                    text = { Text(circuitLabel) },
+                    onClick = { menu = false; onCircuit() },
+                    enabled = !busy,
+                    leadingIcon = { RebuildIcon(R.drawable.ic_plus, contentDescription = null) },
+                    modifier = Modifier.testTag("history-circuit-${we.id}")
+                        .semantics { contentDescription = "$circuitLabel, $name" }
                 )
                 if (onRemove != null) DropdownMenuItem(
                     text = { Text("Remove from this workout") },

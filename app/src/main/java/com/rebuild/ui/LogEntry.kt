@@ -746,6 +746,65 @@ internal fun TargetMetPanel(
 }
 
 /**
+ * Shown in place of the entry mid-round in a superset or circuit, once this exercise's set is logged: the member up
+ * next is the one wide action. Going further here stays one tap away (a drop on the set just logged, another set, or a
+ * rest of this exercise's own), so nothing is ever blocked. It names the round, not a target: nothing is done yet.
+ */
+@Composable
+internal fun NextInRoundPanel(
+    /** "Superset · round 2 of 3" or similar, read first. */
+    status: String,
+    nextName: String,
+    onNext: () -> Unit,
+    dropLabel: String?,
+    dropDescription: String?,
+    onDrop: () -> Unit,
+    onAnother: () -> Unit,
+    onRest: (() -> Unit)?
+) {
+    val large = LocalDensity.current.fontScale > 1.3f
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+            status,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = LocalDockRise.current.padding(vertical = 2.dp).semantics { liveRegion = LiveRegionMode.Polite }
+                .testTag("round-status")
+        )
+        Button(onClick = onNext, contentPadding = NextButtonPadding,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp).testTag("next-in-round")) {
+            NextExerciseLabel(nextName)
+        }
+        @Composable fun Drop(modifier: Modifier) {
+            if (dropLabel != null) SecondaryButton(
+                onClick = onDrop,
+                modifier = modifier.heightIn(min = 48.dp).testTag("drop-set").semantics {
+                    if (dropDescription != null) contentDescription = dropDescription
+                }
+            ) { Text(dropLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        }
+        @Composable fun Another(modifier: Modifier) {
+            SecondaryButton(onClick = onAnother, modifier = modifier.heightIn(min = 48.dp).testTag("another-set")) {
+                Text("Another set", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (large) {
+            Drop(Modifier.fillMaxWidth())
+            Another(Modifier.fillMaxWidth())
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Drop(Modifier.weight(1f))
+                Another(Modifier.weight(1f))
+            }
+        }
+        if (onRest != null) TextButton(onClick = onRest,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("start-rest-mid-round")) {
+            Text("Start rest", maxLines = 1)
+        }
+    }
+}
+
+/**
  * The Rise of content arriving in the dock as its kind changes (Target done, Skipped, back to the entry): applied to
  * the line above the buttons, never to the buttons, so Next and Log set sit where they end from the first frame.
  */

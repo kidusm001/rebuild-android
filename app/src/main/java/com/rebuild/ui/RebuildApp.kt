@@ -1209,7 +1209,7 @@ private fun RouteContent(
                 intro = "Saved to your library, ready to start or add to a week.",
                 ownerId = id, initial = { RoutineDraft("", emptyList()) }, saveLabel = "Save routine",
                 onBack = { nav.popIf(route) },
-                toAction = { name, exercises -> Action.SaveRoutine(id, name, exercises) },
+                toAction = { name, exercises, circuits -> Action.SaveRoutine(id, name, exercises, circuits) },
                 onSaved = { nav.replace(route, Routes.routine(id)) }
             )
         }
@@ -1231,7 +1231,7 @@ private fun RouteContent(
                 intro = "Copies on weekly plans keep their settings until you update them.",
                 ownerId = routine.id, initial = { routine.draft() }, saveLabel = "Save changes",
                 onBack = { nav.popIf(route) },
-                toAction = { name, exercises -> Action.SaveRoutine(routine.id, name, exercises) },
+                toAction = { name, exercises, circuits -> Action.SaveRoutine(routine.id, name, exercises, circuits) },
                 onSaved = { nav.popIf(route) }
             )
         }
@@ -1244,7 +1244,7 @@ private fun RouteContent(
                     intro = "Set targets for each exercise; logged loads never become targets.",
                     ownerId = id, initial = { routineDraftFrom(workout) }, saveLabel = "Save routine",
                     onBack = { nav.popIf(route) },
-                    toAction = { name, exercises -> Action.SaveRoutine(id, name, exercises) },
+                    toAction = { name, exercises, circuits -> Action.SaveRoutine(id, name, exercises, circuits) },
                     onSaved = { nav.replace(route, Routes.routine(id)) }
                 )
             }
@@ -1257,7 +1257,7 @@ private fun RouteContent(
                 intro = "Changes this day's copy from its next workout only.",
                 ownerId = placement.id, initial = { state.placementDraft(placement) }, saveLabel = "Save this day",
                 onBack = { nav.popIf(route) },
-                toAction = { name, exercises -> Action.SavePlacement(placement.id, name, exercises) },
+                toAction = { name, exercises, circuits -> Action.SavePlacement(placement.id, name, exercises, circuits) },
                 onSaved = { nav.popIf(route) }
             )
         }

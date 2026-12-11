@@ -46,6 +46,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rebuild.R
 import com.rebuild.domain.Action
+import com.rebuild.domain.circuitOf
+import com.rebuild.domain.noun
+import com.rebuild.domain.membersOf
+import com.rebuild.domain.movedKeepingCircuits
 import com.rebuild.domain.Measure
 import com.rebuild.domain.MuscleGroup
 import com.rebuild.domain.goalReached
@@ -220,6 +224,10 @@ internal fun RemoveEntryDialog(env: AppEnv, workout: Workout, we: WorkoutExercis
 @Composable
 internal fun ReorderDialog(env: AppEnv, workout: Workout, onDismiss: () -> Unit) {
     var error by rememberSaveable(workout.id) { mutableStateOf<String?>(null) }
+    val ids = workout.exercises.map { it.id }
+    // A superset or circuit stays together: its members move among themselves, and others pass it whole.
+    fun canStep(index: Int, by: Int) = (index + by) in ids.indices &&
+        movedKeepingCircuits(ids, workout.circuits.map { it.memberIds }, index, index + by) != ids
     fun move(we: WorkoutExercise, to: Int) {
         error = null
         env.runner.run(Action.MoveWorkoutExercise(workout.id, we.id, to), onError = { error = it })
@@ -253,20 +261,26 @@ internal fun ReorderDialog(env: AppEnv, workout: Workout, onDismiss: () -> Unit)
                             Column(Modifier.weight(1f).padding(start = 10.dp)) {
                                 Text(we.exercise.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
                                     overflow = TextOverflow.Ellipsis)
-                                val status = when {
-                                    we.optional && !workout.extra -> "Added today"
-                                    we.showsSkipped() -> "Skipped today"
-                                    else -> null
-                                }
+                                val status = listOfNotNull(
+                                    workout.circuitOf(we.id)?.let { c ->
+                                        "${c.noun} · ${workout.membersOf(c).indexOfFirst { it.id == we.id } + 1} " +
+                                            "of ${c.memberIds.size}"
+                                    },
+                                    when {
+                                        we.optional && !workout.extra -> "Added today"
+                                        we.showsSkipped() -> "Skipped today"
+                                        else -> null
+                                    }
+                                ).joinToString(" · ").ifEmpty { null }
                                 if (status != null) Text(status, style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            IconButton(onClick = { move(we, index - 1) }, enabled = index > 0 && !env.runner.looksBusy(),
+                            IconButton(onClick = { move(we, index - 1) }, enabled = canStep(index, -1) && !env.runner.looksBusy(),
                                 modifier = Modifier.testTag("move-up-$index")) {
                                 RebuildIcon(R.drawable.ic_arrow_up, contentDescription = "Move ${we.exercise.name} up")
                             }
                             IconButton(onClick = { move(we, index + 1) },
-                                enabled = index < workout.exercises.lastIndex && !env.runner.looksBusy(),
+                                enabled = canStep(index, 1) && !env.runner.looksBusy(),
                                 modifier = Modifier.testTag("move-down-$index")) {
                                 RebuildIcon(R.drawable.ic_arrow_down, contentDescription = "Move ${we.exercise.name} down")
                             }
@@ -446,7 +460,10 @@ internal fun PlanAdditionDialog(
     existing: PlanAddition?,
     source: WorkoutExercise?,
     onDismiss: () -> Unit,
-    onSaved: () -> Unit = onDismiss
+    onSaved: () -> Unit = onDismiss,
+    /** "Superset with…" or the superset's options, for a saved exercise that can take part in one. */
+    circuitLabel: String? = null,
+    onCircuit: () -> Unit = {}
 ) {
     val measure = env.state.measureOf(exerciseId)
     val key = "${phase.name}|${template.id}|$exerciseId|${existing?.id}|${existing?.hashCode()}"
@@ -561,6 +578,8 @@ internal fun PlanAdditionDialog(
                     enabled = !env.runner.busy)
             }
             ErrorText(error)
+            if (existing != null && circuitLabel != null) TextButton(onClick = onCircuit,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("plan-circuit")) { Text(circuitLabel) }
             if (existing != null) {
                 Spacer(Modifier.height(8.dp))
                 TextButton(
@@ -709,7 +728,8 @@ internal fun EntryOptions(
     onEditGoal: () -> Unit,
     onSaveToPlan: () -> Unit,
     onRemove: () -> Unit,
-    onSkipped: () -> Unit
+    onSkipped: () -> Unit,
+    onCircuit: () -> Unit = {}
 ) {
     var error by rememberSaveable(we.id) { mutableStateOf<String?>(null) }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -741,6 +761,12 @@ internal fun EntryOptions(
             if (supporting != null) Text(supporting, style = MaterialTheme.typography.bodySmall, color = muted)
         }
     }
+    // Doing it back to back with another exercise: this workout only.
+    workout.circuitOf(we.id)?.let { circuit ->
+        Option(R.drawable.ic_plus, "${circuit.noun} options", "circuit-options",
+            supporting = circuit.memberNames(workout), onClick = onCircuit)
+    } ?: if (workout.canLink(we)) Option(R.drawable.ic_plus, "Superset with…", "superset-with",
+        supporting = "Back to back, resting after each round", onClick = onCircuit) else Unit
     if (!we.optional) {
         val adjustSupporting = (we.baselineSets?.let { "Baseline ${countLabel(it, "set")}" } ?: "Your own exercise in this routine") +
             (we.upperSets?.let { " · advisory max $it" } ?: "") +
