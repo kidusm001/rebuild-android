@@ -1,8 +1,8 @@
 # Plan: circuits and supersets
 
-Status: **reviewed draft**. An independent review against the code found 4 blockers, 9 major and 9 minor issues, and
-all of them are folded in below (see *Review log*). Nothing is implemented. The open questions at the end need answers
-before slice 2.
+Status: **reviewed; decisions made**. An independent review against the code found 4 blockers, 9 major and 9 minor
+issues, and all of them are folded in below (see *Review log*). The user answered every open question (see
+*Decisions*). Nothing is implemented.
 
 ## Goal
 
@@ -89,8 +89,23 @@ Move down and Remove icon buttons with an inline Undo.
 - An optional exercise without a set goal is asked for its working sets first, using the existing `askingSets`
   question. While it is grouped, its goal can't be cleared: `SetEntryGoal` and `EditToday` refuse, saying "Remove it
   from the superset first".
-- Groups are not edited from History in v1. History still keeps groups correct when exercises are removed or added
-  there (see *Edge cases*).
+### Editing groups in History (a finished workout)
+
+The user asked for this in v1. A finished workout's detail lets you fix how exercises were grouped. You can link two
+exercises that were done as a superset but logged apart, add one to a group, remove one from a group, unlink a group,
+or correct the round rest.
+
+- Each exercise card's existing correction menu gains **Superset with…**, **Remove from superset/circuit** and
+  **Unlink**, using the same dialogs as a live workout. A group's header in History has its own menu with Rest after each
+  round and Unlink.
+- Linking in History may move the chosen exercise so it sits next to the other one. The dialog says so ("Row moves
+  after Bench press in this workout"). That is the only order change, and logged sets, times and comparisons stay as
+  they are.
+- No rest timer is ever started, cleared or changed by a History edit. The actions take the workout ID, and the
+  `restAfter` and `restTimer` effects apply only to the active workout.
+- Cardio still can't join, and an optional exercise without a set goal is asked for its working sets as it is linked.
+- History edits change only that workout, never the plan or a routine. Week credit, `countedForWeek` and the receipt's
+  per-exercise lines are unaffected. Only the History header's "rounds done" changes.
 
 ### Running a group
 
@@ -108,7 +123,7 @@ With A and B in a superset of 3 rounds:
    - the primary pill reads "Next: B" (the same fitting rules as Next)
    - **Add drop**, quiet, when A's set can take one
    - **Log another set**, quiet. It uses its own draft flag, not `draft.extra`, so logging is never blocked.
-   - **Start rest**, quiet. It uses the existing wording and starts A's own rest (open question 4).
+   - **Start rest**, quiet. It uses the existing wording and starts A's own rest (decision 4).
 4. **Tap Next: B.** The strip moves to B by the normal lateral transition, and B's entry is prefilled from Last time.
 5. **Log B's set (it ends the round).** The round rest starts, and B's dock shows Next in round with "Next: A ·
    round 2". The rest bar, PiP, notifications and takeover all name what's next: "Set 2 of 3 · A · Round 2".
@@ -146,7 +161,7 @@ For a group G:
   - If there is none at all, the **round is over**: the round rest starts, and Next is the first active member in group
     order.
 - A member at its target drops out (uneven set counts). With one active member left, it's straight sets and rests the
-  round rest between them (open question 2).
+  round rest between them (decision 2).
 - **Rounds done**, for History and the receipt: min(turns) over non-skipped members that have a goal, capped at the round
   count, written "2 of 3 rounds". Extra sets beyond a target don't add rounds.
 - The rules never block logging. Tapping any pill and logging there is always allowed.
@@ -186,7 +201,7 @@ don't.
 | Reorder inside the group | Reorder dialog and drag, within the block only. |
 | Reorder the session | Blocks move as one unit (`MoveCircuit`), and `MoveWorkoutExercise` skips over or clamps inside blocks. |
 | Remove an exercise (live **or from History**) | `RemoveWorkoutExercise` prunes it from its group on any workout, and a group left with fewer than 2 members dissolves. Logged sets go with it, behind the existing confirmation. |
-| Add an exercise from History | It's appended, as today, and is never grouped. |
+| Add an exercise from History | It's appended, as today, and then it can be linked like any other exercise (see *Editing groups in History*). |
 | Drop set in a group | See *Rest*. Add drop is on the Next-in-round panel. |
 | Rest-pause in a group | An open set still blocks logging elsewhere. Finishing it is the member's turn and clears any short pause. |
 | Timed or distance member | Allowed. Every effort is a turn, and the stopwatch rules are unchanged. |
@@ -262,7 +277,10 @@ No migration is needed. Decoding fills the defaults, and `StateMigrations.apply`
 - `LinkWorkoutExercises(workoutId, circuitId, memberIds, roundRestSeconds)` reorders and links in one commit, and also
   extends an existing group.
 - `UnlinkWorkoutExercise(workoutId, entryId)` and `DissolveCircuit(workoutId, circuitId)`.
-- `SetCircuitRest(workoutId, circuitId, seconds)` and `MoveCircuit(workoutId, circuitId, toIndex)`.
+- `SetCircuitRest(workoutId, circuitId, seconds)`.
+- Linking, unlinking, dissolving and setting the round rest work on the active workout **and** on a finished one (a
+  History correction). On a finished workout they never touch `restTimer`. Repeating the same request changes nothing.
+- `MoveCircuit(workoutId, circuitId, toIndex)` works on the active workout only, like `MoveWorkoutExercise`.
 - `MoveWorkoutExercise` is block-aware. `RemoveWorkoutExercise` prunes and dissolves on any workout. `SetEntryGoal` and
   `EditToday` refuse to clear the goal of a grouped member or turn it into cardio.
 - `SavePlanCircuit(phase, routineId, circuit)` and `RemovePlanCircuit(...)`. Saving also writes a `PlanOrder` that makes
@@ -298,6 +316,9 @@ The domain helpers (`domain/Circuits.kt`) are pure: `plannedCircuits`, `circuitO
   - `RestContextTest` and `WidgetModelTest`: round wording, the next set coming from another exercise, and ungrouped
     wording unchanged.
   - `DragSlotTest`: block-as-one-slot cases.
+  - `CircuitHistoryEditTest`: link, unlink, remove and change rest on a finished workout. Each one keeps every logged
+    set, time, week credit and `restTimer` exactly as it was (with an active workout running at the same time), and a
+    repeated request changes nothing.
 - **Robolectric screenshots** (`ScreenshotHarness`): the strip backing, Next in round (docked and inline), the round
   header, the plan block, the routine editor link toggle, History detail and the link dialog. Each in light, dark, 200%
   text and landscape, and correct with animator scale 0.
@@ -321,23 +342,25 @@ The domain helpers (`domain/Circuits.kt`) are pure: `plannedCircuits`, `circuitO
    and extra workouts).
 4. **Plan and routines.** Edit-sheet rows, the routine editor link toggle, the reorder dialogs, schedule, update and
    Save as routine mapping, `libraryDiffers`, and `StartWorkout` copying.
-5. **History, receipt, Today.** Block headers and rounds done.
+5. **History, receipt, Today.** Block headers, rounds done, and **editing groups in History** (link, unlink, remove,
+   round rest), with tests showing that a History edit never touches rest or week credit.
 6. **Optional:** save today's group to the plan (an explicit checkbox in the link dialog, like `EditToday.saveToPlan`).
 
 Slices 1 and 2 can ship together. Their release notes must say that backups from that version need it or newer.
 
-## Open questions for the user
+## Decisions (answered by the user, 11 Dec 2026)
 
-1. **Next or auto-advance?** After logging A, the plan shows a "Next: B" button and keeps Add drop and Log another set
-   one tap away. Auto-advancing would save a tap but put the Drop chip out of reach. Which do you want?
-2. **Rest when only one exercise is left** (uneven sets): the group's round rest, or that exercise's own rest?
-3. **A short timed or distance effort** (a plank under its minimum): does it count as that exercise's turn in the
-   round? The plan says yes, but it still doesn't count toward the target.
-4. **Start rest mid-round:** do you want a way to rest in the middle of a round (it uses that exercise's own rest),
-   or should rest only ever come at the end of a round?
-5. **A transition timer** between exercises (for example 15 s to change stations): needed?
-6. **Time-based circuits** (EMOM/AMRAP) are out of scope. Do you want them later?
-7. **Editing groups from History:** is "not in v1" fine?
+1. **Next, not auto-advance.** After logging A, the dock shows "Next: B". Add drop and Log another set stay one tap
+   away.
+2. **Rest with one exercise left** (uneven sets): it uses the group's round rest.
+3. **A short timed or distance effort** (a plank under its minimum) counts as that exercise's turn in the round. It still
+   doesn't count toward the target.
+4. **Rest mid-round:** yes, as a quiet Start rest under Next. It uses that exercise's own rest and doesn't end the
+   round.
+5. **No transition timer** between exercises for now.
+6. **Time-based circuits (EMOM/AMRAP): wanted later.** They're out of scope here. Track them as a follow-up feature
+   after slice 5. The `Circuit` record can take a defaulted mode field then, as another additive schema change.
+7. **Editing groups from History is in v1.** See *Editing groups in History* and slice 5.
 
 ## Review log
 
