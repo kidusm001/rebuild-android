@@ -451,9 +451,14 @@ git pull
   - Installing over 0.8.0 on the emulator kept the stored data identical, apart from the new defaulted fields.
   - Checked live: the workout flow, Plan, History, 200% text, landscape with dark theme, and TalkBack labels (read from
     the accessibility tree).
+- **Also done:**
+  - All 177 device tests pass on API 34 (`scripts/test-emulator.sh emulator-5554`). The pill-actions test now expects
+    "Superset with…".
+  - Blast-radius check. Its key fact, that users without circuits see no change, is proven by
+    `CircuitTest.withoutCircuitsEverythingBehavesAsBefore`. An independent critic found one real bug (a planned
+    superset stuck after an exercise left the plan) and two minor ones; all are fixed and tested.
 - **Before merging:**
   - CI green.
-  - Device tests (`scripts/test-emulator.sh emulator-5554`) pass. The result is recorded in the PR.
   - Greptile's review approved, with every comment answered.
   - Release notes say that backups from this version need it or newer. Don't bump `versionName` unless asked.
 - **Still open:**
