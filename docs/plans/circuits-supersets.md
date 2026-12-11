@@ -420,3 +420,45 @@ findings and how they were resolved:
   - The routine detail screen doesn't mark supersets.
   - The Robolectric screenshot tour has no circuit states yet.
   - Saving a group made during a workout to the plan (slice 6).
+
+## Continue from here (handoff)
+
+Everything for this feature is on the branch `feat/circuits-supersets`, which is open as PR #100
+(https://github.com/kidusm001/rebuild-android/pull/100). Nothing is left uncommitted or only on one machine.
+
+### Pick it up on another machine
+
+```bash
+git fetch origin
+git switch feat/circuits-supersets
+git pull
+```
+
+- The build needs JDK 21 (Gradle 8.13 can't run on Java 25) and an Android SDK. Point to them with `JAVA_HOME` and
+  `ANDROID_HOME`, or set `sdk.dir` in a `local.properties` file, which is gitignored and never committed.
+- For live checks, the `verify-rebuild` skill expects an AVD named `rebuild_api34`. On the machine this was built on,
+  the API 34 image is called `rebuild34`, so prefix its commands with `AVD=rebuild34`.
+- Evidence (screenshots and recordings) lives outside the repo in `/tmp/rebuild-verify` and isn't carried over. The
+  PR's screenshots are already uploaded to the `pr-screenshots` branch.
+
+### Where it stands
+
+- **Done:**
+  - Slices 1–5, as described under *As built*.
+  - 650+ JVM tests and lint pass. `CircuitTest` covers rotation, rest, moves, plan, routine and History corrections,
+    the codec, upgrades from v8 and v6, a randomized test that data always saves, and a test that a user without
+    circuits sees no change.
+  - Installing over 0.8.0 on the emulator kept the stored data identical, apart from the new defaulted fields.
+  - Checked live: the workout flow, Plan, History, 200% text, landscape with dark theme, and TalkBack labels (read from
+    the accessibility tree).
+- **Before merging:**
+  - CI green.
+  - Device tests (`scripts/test-emulator.sh emulator-5554`) pass. The result is recorded in the PR.
+  - Greptile's review approved, with every comment answered.
+  - Release notes say that backups from this version need it or newer. Don't bump `versionName` unless asked.
+- **Still open:**
+  - Slice 6: saving a group made during a workout to the plan.
+  - Supersets aren't marked on the routine detail screen.
+  - The Robolectric screenshot tour has no circuit states.
+  - `MovePlannedCircuit` has no UI yet.
+  - EMOM/AMRAP circuits, wanted as a later feature.

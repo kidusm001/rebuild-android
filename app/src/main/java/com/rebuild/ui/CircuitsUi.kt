@@ -222,8 +222,12 @@ internal fun CircuitBacking(order: List<String>, circuits: List<Circuit>, id: St
             topStart = if (joinedBefore) 0.dp else outer, bottomStart = if (joinedBefore) 0.dp else outer,
             topEnd = if (joinedAfter) 0.dp else outer, bottomEnd = if (joinedAfter) 0.dp else outer
         )
-        val band = Size(size.width + 2 * reach, size.height + 2 * reach)
-        translate(-reach, -reach) {
+        // Joined sides reach 1 dp further, so neighbouring halves overlap and no hairline shows between them.
+        val overlap = 1.dp.toPx()
+        val left = reach + if (joinedBefore) overlap else 0f
+        val right = reach + if (joinedAfter) overlap else 0f
+        val band = Size(size.width + left + right, size.height + 2 * reach)
+        translate(-left, -reach) {
             drawOutline(shape.createOutline(band, layoutDirection, this), color)
         }
     }) { content() }

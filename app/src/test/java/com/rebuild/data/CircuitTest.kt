@@ -395,4 +395,52 @@ class CircuitTest {
             }
         }
     }
+
+    /**
+     * The fact this feature is safe because of: with no superset or circuit anywhere, every rest, move, order, resume and
+     * rest wording is exactly what 0.8.0 produced.
+     */
+    @Test fun withoutCircuitsEverythingBehavesAsBefore() = runTest {
+        val repo = repository()
+        val workout = repo.start()
+        fun rest() = requireNotNull(repo.state.value.restTimer)
+        val a = workout.exercises[0]
+        // A working set rests the exercise's own time.
+        repo.log(workout, a, id = "s1", now = 2000)
+        assertEquals(2000L + a.restSeconds * 1000L, rest().deadline)
+        assertNull(rest().circuitId)
+        val context = requireNotNull(com.rebuild.platform.restContext(repo.state.value, rest()))
+        assertEquals("Next: set 2 of ${a.targetSets}", context.next)
+        assertEquals("Set 2", context.headline)
+        assertEquals("of ${a.targetSets} · ${a.exercise.name}", context.detail)
+        // A drop restarts it from the drop.
+        repo.execute(Action.LogDrop(workout.id, a.id, "g", "d1", 15.0, 6, null, 3000))
+        assertEquals(3000L + a.restSeconds * 1000L, rest().deadline)
+        // A finished rest-pause set rests once, from its finish.
+        val b = workout.exercises[1]
+        repo.execute(Action.LogStage(workout.id, b.id, "rp", SetMethod.REST_PAUSE, "r1", 20.0, 8, null, 4000))
+        assertNull(repo.state.value.restTimer)
+        repo.execute(Action.FinishGroup(workout.id, b.id, "rp", 4500))
+        assertEquals(4500L + b.restSeconds * 1000L, rest().deadline)
+        // Start rest is still cardio's alone.
+        failure("Rest starts by itself") { repo.execute(Action.StartRest("x", workout.id, a.id, 5000)) }
+        // A timed effort rests its own time.
+        val plank = repo.state.value.exercises.first { it.measure == Measure.TIMED }
+        repo.execute(Action.AddWorkoutExercise(workout.id, "plank", plank.id))
+        repo.execute(Action.SaveEffort(workout.id, "plank", "e1", 30, null, null, 6000))
+        val plankEntry = repo.active().exercises.first { it.id == "plank" }
+        assertEquals(6000L + plankEntry.restSeconds * 1000L, rest().deadline)
+        // Moves are a plain remove-and-insert.
+        val ids = repo.active().exercises.map { it.id }
+        repo.execute(Action.MoveWorkoutExercise(workout.id, ids[0], 2))
+        assertEquals(ids.toMutableList().apply { add(2, removeAt(0)) }, repo.active().exercises.map { it.id })
+        // Resume opens the first exercise short of its target, as before.
+        assertEquals(repo.active().exercises.first { !it.skipped && it.belowTarget() }, repo.active().resumeExercise())
+        assertTrue(repo.state.value.workouts.all { it.circuits.isEmpty() })
+        // The plan's order is its saved order, unchanged by the circuit step.
+        val push = repo.state.value.templates.first { it.id == "push" }
+        val planned = repo.state.value.plannedExercises(push, Phase.BASELINE).map { it.slotId }
+        assertEquals(push.slots.map { it.id }.filter { id -> planned.contains(id) }, planned.filter { id ->
+            push.slots.any { it.id == id } })
+    }
 }
