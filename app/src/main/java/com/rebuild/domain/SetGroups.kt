@@ -178,11 +178,12 @@ fun Workout.targetsMet(): Boolean {
 fun WorkoutExercise.belowTarget(): Boolean = hasGoal() && !goalReached()
 
 /**
- * Where a resumed workout opens: an exercise with a set still in progress, else the first one short of its target
+ * Where a resumed workout opens: an exercise with a set still in progress, else mid-round in a superset or circuit
+ * the member up next, else the first one short of its target
  * that the user hasn't skipped today. An extra workout otherwise opens on its latest exercise.
  */
 fun Workout.resumeExercise(): WorkoutExercise? =
-    openGroupExercise() ?: exercises.firstOrNull { !it.skipped && it.belowTarget() }
+    openGroupExercise() ?: midRoundNext() ?: exercises.firstOrNull { !it.skipped && it.belowTarget() }
         ?: if (extra) exercises.lastOrNull() else exercises.firstOrNull { !it.skipped } ?: exercises.firstOrNull()
 
 /** The next exercise after [index] in session order that isn't skipped today, for the Next action. */

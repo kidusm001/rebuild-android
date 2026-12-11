@@ -22,7 +22,7 @@ object SnapshotCodec {
     const val MAX_REPS = 1000
     const val MAX_PLATES = 1000
     const val MAX_REST_SECONDS = 3600
-    const val SCHEMA_VERSION = 8
+    const val SCHEMA_VERSION = 9
     /** Your own exercises stop at 1,000; built-in catalog revisions always fit above that. */
     const val MAX_OWN_LIBRARY = 1000
     const val MAX_LIBRARY = 1100
@@ -95,6 +95,8 @@ object SnapshotCodec {
                     "Older backups cannot contain pounds, weigh-ins or body measurements. Use a version-seven backup.")
                 ensure(schemaVersion >= 8 || key !in versionEightFields,
                     "Older backups cannot contain training splits or equipment choices. Use a version-eight backup.")
+                ensure(schemaVersion >= 9 || key !in versionNineFields,
+                    "Older backups cannot contain supersets or circuits. Use a version-nine backup.")
                 when (key) {
                     "lb", "value" -> ensure(child == JsonNull || (child is JsonPrimitive && !child.isString &&
                         child.doubleOrNull != null), "Pounds and body values must be numbers or null.")
@@ -166,6 +168,16 @@ object SnapshotCodec {
                         ensure(child == JsonNull || child is JsonObject, "The stopwatch must be a value or null.")
                         (child as? JsonObject)?.let(::checkStopwatchTypes)
                     }
+                    "circuits", "planCircuits" -> ensure(child is JsonArray && child.all { it is JsonObject },
+                        "Supersets and circuits must be a list.")
+                    "circuit" -> ensure(child is JsonObject, "A planned superset or circuit must be a value.")
+                    "memberIds" -> ensure(child is JsonArray && child.all { it is JsonPrimitive && it.isString },
+                        "A superset's or circuit's exercises must be a list of IDs.")
+                    "roundRestSeconds" -> ensure(child is JsonPrimitive && !child.isString &&
+                        child.content.matches(wholeNumberToken) && child.content.toIntOrNull() != null,
+                        "The rest after a round must be whole seconds.")
+                    "circuitId" -> ensure(child == JsonNull || (child is JsonPrimitive && child.isString),
+                        "A rest's superset or circuit must be text or null.")
                     "setGroups" -> {
                         ensure(child is JsonArray, "A workout exercise's set groups must be a list.")
                         (child as JsonArray).forEach { group ->
@@ -195,6 +207,8 @@ object SnapshotCodec {
     private val versionFiveFields = setOf("routines", "placements", "scheduleRemovals", "routineId", "removedFromPlan")
     private val versionSevenFields = setOf("lb", "bodyweights", "measurements", "measurementSites", "liftingUnit")
     private val versionEightFields = setOf("split", "splitId", "gear")
+    private val versionNineFields = setOf("circuits", "planCircuits", "circuit", "memberIds", "roundRestSeconds",
+        "circuitId")
     private val versionSixFields = setOf("measure", "efforts", "durationSeconds", "distance", "thousandths", "unit",
         "effortSeconds", "effortDistance", "totalSeconds", "totalDistance", "stopwatch", "elapsedMs", "runningSince",
         "boot", "session", "stopped", "needsConfirmation", "step")
@@ -355,6 +369,11 @@ object SnapshotCodec {
                     it.sets != null && it.minReps != null && it.maxReps != null && it.measuredGoal.empty
                 } },
                 "Older data cannot contain timed, distance or cardio exercises, efforts or goals, or a stopwatch.")
+        }
+        if (state.schemaVersion < 9) {
+            ensure(state.planCircuits.isEmpty() && state.routines.all { it.circuits.isEmpty() } &&
+                state.workouts.all { it.circuits.isEmpty() } && state.restTimer?.circuitId == null,
+                "Older data cannot contain supersets or circuits.")
         }
         ensure(state.revision >= 0, "The data revision must not be negative.")
         ensure(state.exercises.size in 1..MAX_LIBRARY, "The exercise library must contain 1–1,100 exercises.")
@@ -574,6 +593,10 @@ object SnapshotCodec {
                 }
             }
         }
+        state.workouts.forEach { workout ->
+            val entries = workout.exercises.associateBy { it.id }
+            validateCircuits(workout.circuits, entries.keys) { entries[it]?.exercise?.measure == Measure.CARDIO }
+        }
         val unfinished = state.workouts.filter { it.finishedAt == null }
         ensure(unfinished.size <= 1, "Only one unfinished workout can exist.")
         ensure((unfinished.singleOrNull()?.id) == state.activeWorkoutId,
@@ -591,6 +614,7 @@ object SnapshotCodec {
             ensure(!timer.shortPause || state.activeWorkout!!.exercises.find { it.id == timer.exerciseId }
                 ?.openGroup()?.method == SetMethod.REST_PAUSE,
                 "A short pause must belong to a rest-pause set in progress.")
+            timer.circuitId?.let(::id)
         }
         state.stopwatch?.let { validateStopwatch(state, it) }
         state.lastBackupAt?.let(::timestamp)
@@ -891,6 +915,9 @@ object SnapshotCodec {
                 "A saved routine must contain 1–$MAX_WORKOUT_EXERCISES exercises.")
             ensure(routine.exercises.map { it.exerciseId }.distinct().size == routine.exercises.size,
                 "A saved routine cannot list an exercise twice.")
+            validateCircuits(routine.circuits, routine.exercises.map { it.exerciseId }.toSet()) {
+                measures[it] == Measure.CARDIO
+            }
             routine.exercises.forEach { exercise ->
                 val measure = measures[exercise.exerciseId]
                 ensure(measure != null, "A saved routine refers to a missing exercise.")
@@ -908,12 +935,59 @@ object SnapshotCodec {
             ensure(!placement.removedFromPlan || state.planAdditions.none { it.templateId == placement.id },
                 "A routine taken off the week cannot keep future exercises.")
         }
+        validatePlanCircuits(state)
         ensure(state.scheduleRemovals.distinct().size == state.scheduleRemovals.size,
             "The backup lists a routine taken off the week twice.")
         state.scheduleRemovals.forEach { removal ->
             id(removal.templateId)
             ensure(state.templatesIn(removal.phase).any { it.id == removal.templateId },
                 "A routine taken off the week belongs to a workout unavailable in that phase.")
+        }
+    }
+
+    /**
+     * Supersets and circuits of one owner (a workout or a library routine): 2–[MAX_CIRCUIT_MEMBERS] distinct members
+     * that the owner holds, none of them cardio and none in two circuits, with IDs unique within the owner. Whether
+     * members sit next to each other is deliberately not checked: every reader pulls them together, so an order
+     * change can never make data unsavable or unopenable.
+     */
+    private fun validateCircuits(circuits: List<Circuit>, owned: Set<String>, cardio: (String) -> Boolean) {
+        ensure(circuits.size <= MAX_CIRCUITS, "There can be at most $MAX_CIRCUITS supersets and circuits here.")
+        unique(circuits.map { it.id }, "superset or circuit")
+        circuits.forEach { circuit ->
+            id(circuit.id)
+            ensure(circuit.memberIds.size in 2..MAX_CIRCUIT_MEMBERS &&
+                circuit.memberIds.distinct().size == circuit.memberIds.size,
+                "A superset or circuit must link 2–$MAX_CIRCUIT_MEMBERS different exercises.")
+            ensure(circuit.memberIds.all { it in owned }, "A superset or circuit refers to a missing exercise.")
+            ensure(circuit.memberIds.none(cardio), "Cardio can't be part of a superset or circuit.")
+            rest(circuit.roundRestSeconds)
+        }
+        ensure(circuits.flatMap { it.memberIds }.distinct().size == circuits.sumOf { it.memberIds.size },
+            "An exercise can be in only one superset or circuit.")
+    }
+
+    /**
+     * Planned supersets and circuits are checked by shape only, like saved exercise orders: a member that is no longer
+     * planned leaves the circuit dormant rather than invalid, so no plan edit can make the data fail to save.
+     */
+    private fun validatePlanCircuits(state: AppState) {
+        ensure(state.planCircuits.size <= MAX_PLAN_ADDITIONS, "There are too many saved supersets and circuits.")
+        state.planCircuits.groupBy { it.phase to it.routineId }.forEach { (key, circuits) ->
+            id(key.second)
+            unique(circuits.map { it.circuit.id }, "planned superset or circuit")
+            circuits.forEach { planned ->
+                val circuit = planned.circuit
+                id(circuit.id)
+                ensure(circuit.memberIds.size in 2..MAX_CIRCUIT_MEMBERS &&
+                    circuit.memberIds.distinct().size == circuit.memberIds.size,
+                    "A superset or circuit must link 2–$MAX_CIRCUIT_MEMBERS different exercises.")
+                circuit.memberIds.forEach(::id)
+                rest(circuit.roundRestSeconds)
+            }
+            ensure(circuits.flatMap { it.circuit.memberIds }.distinct().size ==
+                circuits.sumOf { it.circuit.memberIds.size },
+                "An exercise can be in only one superset or circuit.")
         }
     }
 

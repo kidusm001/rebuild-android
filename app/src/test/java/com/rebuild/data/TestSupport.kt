@@ -58,6 +58,7 @@ internal val versionSixKeys = setOf("measure", "efforts", "durationSeconds", "di
     "boot", "session", "stopped", "needsConfirmation", "step")
 internal val versionSevenKeys = setOf("lb", "bodyweights", "measurements", "measurementSites", "liftingUnit")
 internal val versionEightKeys = setOf("split", "splitId", "gear")
+internal val versionNineKeys = setOf("circuits", "planCircuits", "circuit", "memberIds", "roundRestSeconds", "circuitId")
 
 /**
  * [this] as Rebuild 0.1.5 to 0.1.9 could have stored it: exercise catalog revision one at most, so none of the timed,
@@ -87,7 +88,7 @@ internal fun legacyJson(state: AppState = legacyState()): String {
         put("format", "rebuild-backup")
         put("version", 1)
         put("state", strip(json.encodeToJsonElement(state.beforeCatalogTwo().copy(schemaVersion = 1, catalogRevision = 0)),
-            versionTwoKeys + versionThreeKeys + versionFourKeys + versionFiveKeys + versionSixKeys + versionSevenKeys + versionEightKeys))
+            versionTwoKeys + versionThreeKeys + versionFourKeys + versionFiveKeys + versionSixKeys + versionSevenKeys + versionEightKeys + versionNineKeys))
     }.toString()
 }
 
@@ -98,7 +99,7 @@ internal fun v2Json(state: AppState): String {
         put("format", "rebuild-backup")
         put("version", 2)
         put("state", strip(json.encodeToJsonElement(state.beforeCatalogTwo().copy(schemaVersion = 2)),
-            versionThreeKeys + versionFourKeys + versionFiveKeys + versionSixKeys + versionSevenKeys + versionEightKeys))
+            versionThreeKeys + versionFourKeys + versionFiveKeys + versionSixKeys + versionSevenKeys + versionEightKeys + versionNineKeys))
     }.toString()
 }
 
@@ -109,7 +110,7 @@ internal fun v3Json(state: AppState): String {
         put("format", "rebuild-backup")
         put("version", 3)
         put("state", strip(json.encodeToJsonElement(state.beforeCatalogTwo().copy(schemaVersion = 3)),
-            versionFourKeys + versionFiveKeys + versionSixKeys + versionSevenKeys + versionEightKeys))
+            versionFourKeys + versionFiveKeys + versionSixKeys + versionSevenKeys + versionEightKeys + versionNineKeys))
     }.toString()
 }
 
@@ -120,7 +121,7 @@ internal fun v4Json(state: AppState): String {
         put("format", "rebuild-backup")
         put("version", 4)
         put("state", strip(json.encodeToJsonElement(state.beforeCatalogTwo().copy(schemaVersion = 4)),
-            versionFiveKeys + versionSixKeys + versionSevenKeys + versionEightKeys))
+            versionFiveKeys + versionSixKeys + versionSevenKeys + versionEightKeys + versionNineKeys))
     }.toString()
 }
 
@@ -130,7 +131,7 @@ internal fun v5Json(state: AppState): String {
     return buildJsonObject {
         put("format", "rebuild-backup")
         put("version", 5)
-        put("state", strip(json.encodeToJsonElement(state.beforeCatalogTwo().copy(schemaVersion = 5)), versionSixKeys + versionSevenKeys + versionEightKeys))
+        put("state", strip(json.encodeToJsonElement(state.beforeCatalogTwo().copy(schemaVersion = 5)), versionSixKeys + versionSevenKeys + versionEightKeys + versionNineKeys))
     }.toString()
 }
 
@@ -141,7 +142,7 @@ internal fun v6Json(state: AppState): String {
         put("format", "rebuild-backup")
         put("version", 6)
         put("state", strip(json.encodeToJsonElement(state.beforeCatalogThree().copy(schemaVersion = 6)),
-            versionSevenKeys + versionEightKeys))
+            versionSevenKeys + versionEightKeys + versionNineKeys))
     }.toString()
 }
 
@@ -151,7 +152,17 @@ internal fun v7Json(state: AppState): String {
     return buildJsonObject {
         put("format", "rebuild-backup")
         put("version", 7)
-        put("state", strip(json.encodeToJsonElement(state.beforeCatalogThree().copy(schemaVersion = 7)), versionEightKeys))
+        put("state", strip(json.encodeToJsonElement(state.beforeCatalogThree().copy(schemaVersion = 7)), versionEightKeys + versionNineKeys))
+    }.toString()
+}
+
+/** A real v8 (0.5.0 to 0.8.0) wire document: no superset or circuit fields, even with default values. */
+internal fun v8Json(state: AppState): String {
+    val json = Json { encodeDefaults = true }
+    return buildJsonObject {
+        put("format", "rebuild-backup")
+        put("version", 8)
+        put("state", strip(json.encodeToJsonElement(state.copy(schemaVersion = 8)), versionNineKeys))
     }.toString()
 }
 

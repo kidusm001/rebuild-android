@@ -58,8 +58,8 @@ class FlexibleSnapshotCodecTest {
     @Test fun versionFourRoundTripKeepsPlanEditsExtraOptionalAndSkippedEntriesExactly() = runTest {
         val state = recorded()
         val encoded = SnapshotCodec.encode(state)
-        assertTrue(encoded.contains("\"version\":8"))
-        assertTrue(encoded.contains("\"schemaVersion\":8"))
+        assertTrue(encoded.contains("\"version\":9"))
+        assertTrue(encoded.contains("\"schemaVersion\":9"))
         val decoded = SnapshotCodec.decode(encoded)
         assertEquals(state, decoded)
         // A 0.1.8 (v4) label can't carry the version-five fields, even with default values.

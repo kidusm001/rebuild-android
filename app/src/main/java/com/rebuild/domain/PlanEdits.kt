@@ -59,11 +59,15 @@ fun AppState.plannedExercises(routine: ScheduledRoutine, phase: Phase): List<Pla
         PlannedExercise(it.id, it.exerciseId, it.sets, null, null, it.minReps, it.maxReps, it.restSeconds,
             it.perLeg, null, it, it.measuredGoal)
     }
-    val order = planOrders.find { it.phase == phase && it.routineId == routine.id }?.ids ?: return planned
-    val rank = order.withIndex().associate { it.value to it.index }
-    return planned.withIndex()
-        .sortedWith(compareBy({ rank[it.value.slotId] ?: Int.MAX_VALUE }, { it.index }))
-        .map { it.value }
+    val order = planOrders.find { it.phase == phase && it.routineId == routine.id }?.ids
+    val ordered = if (order == null) planned else {
+        val rank = order.withIndex().associate { it.value to it.index }
+        planned.withIndex()
+            .sortedWith(compareBy({ rank[it.value.slotId] ?: Int.MAX_VALUE }, { it.index }))
+            .map { it.value }
+    }
+    // A superset or circuit's members are always listed together, even under an order saved before it existed.
+    return ordered.withCircuitsTogether(planCircuitsFor(phase, routine.id).map { it.memberIds }) { it.slotId }
 }
 
 /** Whether [exerciseId] is this slot's exercise, a listed alternative, or its dumbbell or bodyweight option. */

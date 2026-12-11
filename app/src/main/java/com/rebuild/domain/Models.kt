@@ -300,7 +300,32 @@ data class RoutineExercise(
 data class CustomRoutine(
     val id: String,
     val name: String,
-    val exercises: List<RoutineExercise>
+    val exercises: List<RoutineExercise>,
+    /** Supersets and circuits; members are this routine's exercise IDs, each listed once in the routine. */
+    val circuits: List<Circuit> = emptyList()
+)
+
+/**
+ * Exercises done back to back, resting after each round instead of after each exercise: a superset of two or a
+ * circuit of more. [memberIds] are in the order they're done; what they name depends on the owner (workout entries,
+ * a routine's exercises, or plan slots and additions). Each exercise keeps its own sets and targets.
+ */
+@Serializable
+data class Circuit(
+    val id: String,
+    val memberIds: List<String>,
+    val roundRestSeconds: Int
+)
+
+/**
+ * A superset or circuit in future workouts of one routine in one [phase]: an original routine or a scheduled copy.
+ * Members are plan slot and plan addition IDs; while fewer than two of them are planned it is dormant, not removed.
+ */
+@Serializable
+data class PlanCircuit(
+    val phase: Phase,
+    val routineId: String,
+    val circuit: Circuit
 )
 
 /**
@@ -528,7 +553,9 @@ data class Workout(
     /** ISO local date the workout started on, in the phone's zone at that moment; it decides the workout's week. */
     val startDate: String? = null,
     /** Explicit choice to count a partial workout as this routine's one for its week. Never set automatically. */
-    val countedForWeek: Boolean = false
+    val countedForWeek: Boolean = false,
+    /** Supersets and circuits of this workout; members are its entry IDs. */
+    val circuits: List<Circuit> = emptyList()
 ) {
     /** Real training outside the plan: it shows in History and progress but never counts on the weekly checklist. */
     val extra: Boolean get() = templateId == null
@@ -541,12 +568,14 @@ data class RestTimer(
     val exerciseId: String,
     val deadline: Long,
     /** A short pause the user asked for inside a rest-pause set, not the rest between sets. */
-    val shortPause: Boolean = false
+    val shortPause: Boolean = false,
+    /** The superset or circuit whose round this rest follows; null for an exercise's own rest. */
+    val circuitId: String? = null
 )
 
 @Serializable
 data class AppState(
-    val schemaVersion: Int = 8,
+    val schemaVersion: Int = 9,
     val planRevision: Int = 0,
     val revision: Long = 0,
     val phase: Phase? = null,
@@ -574,7 +603,9 @@ data class AppState(
     /** The mass unit new exercises start in, and the one the last "all exercises" switch chose. */
     val liftingUnit: MassUnit = MassUnit.KG,
     /** The split in use. Null is the original plan with a gym, which every install had before setup existed. */
-    val split: SplitChoice? = null
+    val split: SplitChoice? = null,
+    /** Supersets and circuits saved for future workouts of a routine in a phase. */
+    val planCircuits: List<PlanCircuit> = emptyList()
 ) {
     val activeWorkout: Workout? get() = workouts.find { it.id == activeWorkoutId }
     val activeSplitId: String get() = split?.splitId ?: ORIGINAL_SPLIT
@@ -600,7 +631,13 @@ sealed interface Action {
         val routineId: String? = null
     ) : Action
     /** Creates or replaces library routine [id]. Scheduled copies and workouts never change with it. */
-    data class SaveRoutine(val id: String, val name: String, val exercises: List<RoutineExercise>) : Action
+    data class SaveRoutine(
+        val id: String,
+        val name: String,
+        val exercises: List<RoutineExercise>,
+        /** Supersets and circuits over [exercises]' exercise IDs. */
+        val circuits: List<Circuit> = emptyList()
+    ) : Action
     /** Deletes a library routine. Its scheduled copies and every workout stay exactly as they are. */
     data class DeleteRoutine(val id: String) : Action
     /**
@@ -633,7 +670,13 @@ sealed interface Action {
         val replacingId: String? = null
     ) : Action
     /** Saves a scheduled copy's own name and exercises in order; only its future workouts change. */
-    data class SavePlacement(val placementId: String, val name: String, val exercises: List<RoutineExercise>) : Action
+    data class SavePlacement(
+        val placementId: String,
+        val name: String,
+        val exercises: List<RoutineExercise>,
+        /** Supersets and circuits over [exercises]' exercise IDs. */
+        val circuits: List<Circuit> = emptyList()
+    ) : Action
     /** Explicitly replaces a scheduled copy's name and exercises with its library routine's current ones. */
     data class UpdatePlacementFromRoutine(val placementId: String) : Action
     /**
@@ -649,6 +692,37 @@ sealed interface Action {
         val perLeg: Boolean? = null,
         val sets: Int? = null
     ) : Action
+    /**
+     * Links entries [memberIds], in that order, as superset or circuit [circuitId] of a workout, live or finished (a
+     * History correction): a new one, or the new member list of an existing one. Members move to sit together where
+     * the first of them is; nothing logged changes. Each member needs a target or goal and none can be cardio.
+     * Repeating the same request changes nothing.
+     */
+    data class LinkWorkoutExercises(
+        val workoutId: String,
+        val circuitId: String,
+        val memberIds: List<String>,
+        val roundRestSeconds: Int
+    ) : Action
+    /** Takes entry [entryId] out of its superset or circuit; one left with a single exercise is no longer linked. */
+    data class UnlinkWorkoutExercise(val workoutId: String, val entryId: String) : Action
+    /** Ends superset or circuit [circuitId]; its exercises and everything logged stay. */
+    data class DissolveCircuit(val workoutId: String, val circuitId: String) : Action
+    /** The rest after each round of [circuitId]. A rest already running keeps its time. */
+    data class SetCircuitRest(val workoutId: String, val circuitId: String, val seconds: Int) : Action
+    /**
+     * Moves superset or circuit [circuitId] of the active workout as one block to [toPosition] among the workout's
+     * blocks and unlinked exercises, for this session only.
+     */
+    data class MoveCircuit(val workoutId: String, val circuitId: String, val toPosition: Int) : Action
+    /**
+     * Saves planned superset or circuit [circuit] for future workouts of [routineId] in [phase]; its members are that
+     * routine's planned slot and addition IDs. Started workouts keep what they have.
+     */
+    data class SavePlanCircuit(val phase: Phase, val routineId: String, val circuit: Circuit) : Action
+    data class RemovePlanCircuit(val phase: Phase, val routineId: String, val circuitId: String) : Action
+    /** Moves a planned superset or circuit as one block to [toPosition] among the routine's blocks and exercises. */
+    data class MovePlannedCircuit(val phase: Phase, val routineId: String, val circuitId: String, val toPosition: Int) : Action
     /** Moves an entry of the active workout to [toIndex], for this session only. */
     data class MoveWorkoutExercise(val workoutId: String, val entryId: String, val toIndex: Int) : Action
     /** Removes an optional entry and its records; [confirmedRecords] must equal the sets, stages and efforts it holds now. */

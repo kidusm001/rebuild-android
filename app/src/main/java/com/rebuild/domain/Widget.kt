@@ -448,7 +448,9 @@ private fun activeWidgetModel(
     val timeFmt = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale)
 
     // The rest's own exercise is the focus while resting; otherwise where Resume opens.
-    val focusId = timer?.takeIf { it.deadline > nowMillis }?.exerciseId ?: resumeAt?.id
+    // In a superset or circuit that is the member the rest leads to, not the one just done.
+    val focusId = timer?.takeIf { it.deadline > nowMillis }?.let { workout.roundNextAfterRest(it)?.next?.id ?: it.exerciseId }
+        ?: resumeAt?.id
     val rows = workout.exercises.mapIndexed { i, we ->
         val done = widgetGoalMet(we)
         val current = !done && we.id == focusId
@@ -587,6 +589,19 @@ private fun widgetRestAbout(state: AppState, workout: Workout, timer: RestTimer)
     val name = current.exercise.name
     if (timer.shortPause) {
         return WidgetRestAbout(name, "More reps on this set", "Next: more reps on this set")
+    }
+    workout.roundNextAfterRest(timer)?.let { round ->
+        val next = round.next
+        val ofSets = next.targetSets?.let { "${NBSP}of$NBSP$it" } ?: ""
+        val roundText = "Round$NBSP${round.round}${NBSP}of$NBSP${round.ofRounds}"
+        return WidgetRestAbout(
+            title = next.exercise.name,
+            setLine = "Set$NBSP${round.nextSet}$ofSets${NBSP}· $roundText",
+            next = if (next.id == current.id) "Next: set$NBSP${round.nextSet}$ofSets${NBSP}· $roundText"
+                else "Next: ${next.exercise.name}${NBSP}· $roundText",
+            lastSet = state.lastTimeSet(workout, next),
+            lastExercise = next.exercise
+        )
     }
     val stillGoing = !current.hasGoal() || !current.goalReached()
     if (stillGoing) {

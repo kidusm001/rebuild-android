@@ -7,6 +7,7 @@ import com.rebuild.domain.goalReached
 import com.rebuild.domain.hasGoal
 import com.rebuild.domain.qualifyingCount
 import com.rebuild.domain.workingCount
+import com.rebuild.domain.roundNextAfterRest
 
 /**
  * What comes after a rest, read from the saved workout exactly as logged, for every surface that announces it (the
@@ -25,14 +26,23 @@ data class RestContext(
     /** A rest-pause's short pause: more reps on the same set come next. */
     val shortPause: Boolean = false,
     /** Cardio whose totals aren't reached yet: more of the same comes next, with no set to count. */
-    val keepGoing: Boolean = false
+    val keepGoing: Boolean = false,
+    /** In a superset or circuit: the round [nextSet] belongs to, and how many rounds there are. */
+    val round: Int? = null,
+    val ofRounds: Int? = null,
+    /** In a superset or circuit, [exercise] is the member up next rather than the one just rested from. */
+    val switching: Boolean = false
 ) {
+    private val roundText: String? get() = round?.let { r -> "round $r" + (ofRounds?.let { " of $it" } ?: "") }
+
     /** The one line a notification shows under its title. */
     val next: String
         get() = when {
             shortPause -> "Next: more reps on this set"
             keepGoing -> "Next: more $exercise"
-            nextSet != null -> "Next: set $nextSet" + (ofSets?.let { " of $it" } ?: "")
+            nextSet != null && switching -> "Next: $exercise, set $nextSet" + (ofSets?.let { " of $it" } ?: "") +
+                (roundText?.let { " · $it" } ?: "")
+            nextSet != null -> "Next: set $nextSet" + (ofSets?.let { " of $it" } ?: "") + (roundText?.let { " · $it" } ?: "")
             nextExercise != null -> "Next: $nextExercise"
             else -> "Every planned set is done"
         }
@@ -51,7 +61,8 @@ data class RestContext(
     val detail: String
         get() = when {
             shortPause || keepGoing -> exercise
-            nextSet != null -> listOfNotNull(ofSets?.let { "of $it" }, exercise.takeIf { it.isNotBlank() }).joinToString(" · ")
+            nextSet != null -> listOfNotNull(ofSets?.let { "of $it" }, exercise.takeIf { it.isNotBlank() },
+                roundText?.replaceFirstChar { it.uppercase() }).joinToString(" · ")
             nextExercise != null -> "after $exercise"
             else -> exercise
         }
@@ -63,6 +74,11 @@ fun restContext(state: AppState, timer: RestTimer): RestContext? {
     val current = workout.exercises.getOrNull(index) ?: return null
     val name = current.exercise.name
     if (timer.shortPause) return RestContext(name, shortPause = true)
+    // A superset or circuit names the member up next and its round, so every surface says the same thing.
+    workout.roundNextAfterRest(timer)?.let { round ->
+        return RestContext(round.next.exercise.name, nextSet = round.nextSet, ofSets = round.next.targetSets,
+            round = round.round, ofRounds = round.ofRounds, switching = round.next.id != current.id)
+    }
     // The workout's own goal rules decide whether this exercise is done: working sets for reps, efforts that reach
     // the minimum for timed and distance sets, the totals for cardio.
     val stillGoing = !current.hasGoal() || !current.goalReached()

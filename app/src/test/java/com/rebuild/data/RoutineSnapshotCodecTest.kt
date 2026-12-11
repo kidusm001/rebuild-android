@@ -77,8 +77,8 @@ class RoutineSnapshotCodecTest {
     @Test fun versionFiveRoundTripKeepsRoutinesCopiesRemovalsAndTheirWorkoutsExactly() = runTest {
         val state = recorded()
         val encoded = SnapshotCodec.encode(state)
-        assertTrue(encoded.contains("\"version\":8"))
-        assertTrue(encoded.contains("\"schemaVersion\":8"))
+        assertTrue(encoded.contains("\"version\":9"))
+        assertTrue(encoded.contains("\"schemaVersion\":9"))
         val decoded = SnapshotCodec.decode(encoded)
         assertEquals(state, decoded)
         assertEquals(encoded, SnapshotCodec.encode(decoded))
@@ -130,7 +130,7 @@ class RoutineSnapshotCodecTest {
         val source = SnapshotCodec.encode(recorded())
         val routine = "{\"id\":\"r-back\",\"name\":\"Back day\",\"exercises\":[{\"exerciseId\":\"row-stack\",\"sets\":3," +
             "\"minReps\":8,\"maxReps\":12,\"restSeconds\":120,\"perLeg\":false,\"effortSeconds\":null," +
-            "\"effortDistance\":null,\"totalSeconds\":null,\"totalDistance\":null}]}"
+            "\"effortDistance\":null,\"totalSeconds\":null,\"totalDistance\":null}],\"circuits\":[]}"
         val retired = "{\"id\":\"p-fri\",\"phase\":\"BASELINE\",\"weekday\":5,\"name\":\"Arms\",\"routineId\":\"r-arms\"," +
             "\"removedFromPlan\":true}"
         val unlinked = "{\"id\":\"p-intro\",\"phase\":\"INTRO_ONE\",\"weekday\":1,\"name\":\"Calves\",\"routineId\":null," +

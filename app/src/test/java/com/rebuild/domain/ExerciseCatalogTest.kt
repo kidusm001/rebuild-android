@@ -17,7 +17,7 @@ class ExerciseCatalogTest {
             state.exercises.groupingBy { it.measure }.eachCount())
         assertEquals(ExerciseCatalog.revisionOne + ExerciseCatalog.revisionTwo + ExerciseCatalog.revisionThree, state.exercises)
         assertEquals(3, state.catalogRevision)
-        assertEquals(8, state.schemaVersion)
+        assertEquals(9, state.schemaVersion)
         assertTrue(state.exercises.all {
             it.equipment != Equipment.UNKNOWN && it.primaryMuscle != MuscleGroup.UNKNOWN &&
                 it.aliases.isNotEmpty() && it.preferredLoadUnit == LoadUnit.KG
