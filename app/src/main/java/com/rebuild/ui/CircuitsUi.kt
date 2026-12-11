@@ -27,6 +27,7 @@ import com.rebuild.domain.PlannedExercise
 import com.rebuild.domain.ScheduledRoutine
 import com.rebuild.domain.measureOf
 import com.rebuild.domain.planCircuitsFor
+import com.rebuild.domain.plannedCircuits
 import com.rebuild.domain.plannedExercises
 import com.rebuild.domain.Circuit
 import com.rebuild.domain.MAX_CIRCUIT_MEMBERS
@@ -235,12 +236,19 @@ internal fun CircuitBacking(order: List<String>, circuits: List<Circuit>, id: St
 
 /** Planned exercises of [routine] that can join [slotId]'s superset or circuit: not cardio and not linked elsewhere. */
 internal fun AppState.planLinkCandidates(routine: ScheduledRoutine, phase: Phase, slotId: String): List<PlannedExercise> {
-    val saved = planCircuitsFor(phase, routine.id)
-    val own = saved.firstOrNull { slotId in it.memberIds }
+    // Only circuits in use now hold their exercises; a dormant one (fewer than two planned) gives them up.
+    val active = plannedCircuits(routine, phase)
+    val own = active.firstOrNull { slotId in it.memberIds }
     return plannedExercises(routine, phase).filter { p ->
         p.slotId != slotId && measureOf(p.exerciseId) != Measure.CARDIO &&
-            saved.none { p.slotId in it.memberIds } && (own == null || p.slotId !in own.memberIds)
+            active.none { p.slotId in it.memberIds } && (own == null || p.slotId !in own.memberIds)
     }
+}
+
+/** The saved circuit [slotId] is in, when it is in use now (two or more of its members planned). */
+internal fun AppState.activePlanCircuit(routine: ScheduledRoutine, phase: Phase, slotId: String): Circuit? {
+    val active = plannedCircuits(routine, phase).firstOrNull { slotId in it.memberIds } ?: return null
+    return planCircuitsFor(phase, routine.id).firstOrNull { it.id == active.id }
 }
 
 /**
@@ -251,7 +259,8 @@ internal fun AppState.planLinkCandidates(routine: ScheduledRoutine, phase: Phase
 internal fun PlanCircuitDialog(env: AppEnv, phase: Phase, routine: ScheduledRoutine, slotId: String, onDismiss: () -> Unit) {
     val state = env.state
     val planned = state.plannedExercises(routine, phase)
-    val saved = state.planCircuitsFor(phase, routine.id).firstOrNull { slotId in it.memberIds }
+    // A dormant circuit (fewer than two of its exercises planned now) isn't shown as one: linking starts afresh.
+    val saved = state.activePlanCircuit(routine, phase, slotId)
     val members = saved?.memberIds.orEmpty().mapNotNull { id -> planned.find { it.slotId == id } }
     val self = planned.find { it.slotId == slotId }
     val candidates = state.planLinkCandidates(routine, phase, slotId)
@@ -281,7 +290,9 @@ internal fun PlanCircuitDialog(env: AppEnv, phase: Phase, routine: ScheduledRout
         error = null
         val circuit = saved ?: return
         val rest = circuit.memberIds - slotId
-        val action = if (rest.size < 2) Action.RemovePlanCircuit(phase, routine.id, circuit.id)
+        // Fewer than two planned exercises left: the superset ends, rather than lingering half there.
+        val action = if (rest.count { id -> planned.any { it.slotId == id } } < 2)
+            Action.RemovePlanCircuit(phase, routine.id, circuit.id)
             else Action.SavePlanCircuit(phase, routine.id, circuit.copy(memberIds = rest))
         env.runner.run(action, onError = { error = it }, onSuccess = onDismiss)
     }

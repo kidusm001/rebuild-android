@@ -1171,7 +1171,9 @@ internal fun RoutineEditorScreen(
                 editingCircuit = null
             }
         ) { circuit ->
-            draft = draft.copy(circuits = draft.circuits.filterNot { it.id == circuit.id } + circuit).withCircuitsTogether()
+            // Its rows leave any other superset, including one kept only so Undo can restore a removed row.
+            draft = draft.copy(circuits = draft.circuits.filterNot { it.id == circuit.id }
+                .map { it.copy(keys = it.keys - circuit.keys.toSet()) } + circuit).withCircuitsTogether()
             editingCircuit = null
         }
     }

@@ -311,7 +311,7 @@ internal fun PlanScreen(env: AppEnv, onNavigate: (String) -> Unit) {
 
     /** "Superset with…" for a planned exercise that could join one, or its superset's options; else null. */
     fun circuitLabel(routine: ScheduledRoutine, id: String): String? {
-        val saved = state.planCircuitsFor(viewPhase, routine.id).firstOrNull { id in it.memberIds }
+        val saved = state.activePlanCircuit(routine, viewPhase, id)
         val planned = state.plannedExercises(routine, viewPhase).find { it.slotId == id } ?: return null
         return when {
             saved != null -> "${circuitNoun(saved.memberIds.size)} options…"

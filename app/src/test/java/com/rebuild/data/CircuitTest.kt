@@ -443,4 +443,38 @@ class CircuitTest {
         assertEquals(push.slots.map { it.id }.filter { id -> planned.contains(id) }, planned.filter { id ->
             push.slots.any { it.id == id } })
     }
+
+    @Test fun aPlannedCircuitThatLostAnExerciseCanStillBeEditedOrEnded() = runTest {
+        val repo = repository()
+        repo.execute(Action.SelectPhase(Phase.BASELINE))
+        val push = repo.state.value.templates.first { it.id == "push" }
+        val (a, b, c) = repo.state.value.plannedExercises(push, Phase.BASELINE).take(3).map { it.slotId }
+        repo.execute(Action.SavePlanCircuit(Phase.BASELINE, "push", Circuit("p", listOf(a, b, c), 120)))
+        repo.execute(Action.SetPlanSlotRemoved(Phase.BASELINE, c, true))
+        assertEquals(listOf(a, b), repo.state.value.plannedCircuits(push, Phase.BASELINE).single().memberIds)
+        // Its rest still changes, with the removed exercise kept for when it comes back.
+        repo.execute(Action.SavePlanCircuit(Phase.BASELINE, "push", Circuit("p", listOf(a, b, c), 90)))
+        assertEquals(90, repo.state.value.planCircuits.single().circuit.roundRestSeconds)
+        repo.execute(Action.SetPlanSlotRemoved(Phase.BASELINE, c, false))
+        assertEquals(listOf(a, b, c), repo.state.value.plannedCircuits(push, Phase.BASELINE).single().memberIds)
+        // A removed exercise never joins anew.
+        repo.execute(Action.SetPlanSlotRemoved(Phase.BASELINE, c, true))
+        val d = repo.state.value.plannedExercises(push, Phase.BASELINE).first { it.slotId !in listOf(a, b, c) }.slotId
+        failure("no longer in") {
+            repo.execute(Action.SavePlanCircuit(Phase.BASELINE, "push", Circuit("q", listOf(d, "gone"), 60)))
+        }
+    }
+
+    @Test fun anExerciseOfADormantPlannedCircuitCanJoinANewOne() = runTest {
+        val repo = repository()
+        repo.execute(Action.SelectPhase(Phase.BASELINE))
+        val push = repo.state.value.templates.first { it.id == "push" }
+        val (a, b, c) = repo.state.value.plannedExercises(push, Phase.BASELINE).take(3).map { it.slotId }
+        repo.execute(Action.SavePlanCircuit(Phase.BASELINE, "push", Circuit("old", listOf(a, c), 120)))
+        repo.execute(Action.SetPlanSlotRemoved(Phase.BASELINE, c, true))
+        assertTrue(repo.state.value.plannedCircuits(push, Phase.BASELINE).isEmpty())
+        repo.execute(Action.SavePlanCircuit(Phase.BASELINE, "push", Circuit("new", listOf(a, b), 60)))
+        assertEquals(listOf("new"), repo.state.value.planCircuits.map { it.circuit.id })
+        SnapshotCodec.validate(repo.state.value)
+    }
 }
