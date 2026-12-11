@@ -78,7 +78,7 @@ class MeasuredSnapshotCodecTest {
     @Test fun versionSixRoundTripKeepsGoalsEffortsUnitsAndTheStopwatchExactly() = runTest {
         val state = recorded()
         val encoded = SnapshotCodec.encode(state)
-        assertTrue(encoded.contains("\"version\":8"))
+        assertTrue(encoded.contains("\"version\":9"))
         val decoded = SnapshotCodec.decode(encoded)
         assertEquals(state, decoded)
         assertEquals(encoded, SnapshotCodec.encode(decoded))

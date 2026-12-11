@@ -170,8 +170,9 @@ class HoldToReorderDeviceTest {
         val repo = workout()
         val actions = rule.onNodeWithTag("exercise-chip-0").fetchSemanticsNode()
             .config[SemanticsActions.CustomActions]
-        // The first pill can't move earlier, so it isn't offered.
-        assertEquals(listOf("Move later", "Switch exercise", "Remove from today"), actions.map { it.label })
+        // The first pill can't move earlier, so it isn't offered. Linking it with another exercise is.
+        assertEquals(listOf("Move later", "Switch exercise", "Superset with…", "Remove from today"),
+            actions.map { it.label })
         rule.runOnIdle { actions.first { it.label == "Move later" }.action() }
         rule.waitUntil(5_000) { names(repo) == listOf("db-press", "bench") }
         assertTrue(repo.actions.any { it is Action.MoveWorkoutExercise })

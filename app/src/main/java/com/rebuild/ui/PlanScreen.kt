@@ -46,6 +46,14 @@ import com.rebuild.domain.MuscleGroup
 import com.rebuild.domain.swapSuggestions
 import com.rebuild.domain.Action
 import com.rebuild.domain.Measure
+import com.rebuild.domain.circuitNoun
+import com.rebuild.domain.noun
+import com.rebuild.domain.planCircuitsFor
+import com.rebuild.domain.plannedCircuits
+import com.rebuild.domain.measureOf
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.ui.semantics.Role
 import com.rebuild.domain.measureOf
 import com.rebuild.domain.Phase
 import com.rebuild.domain.PlanSlot
@@ -70,6 +78,7 @@ internal fun PlanScreen(env: AppEnv, onNavigate: (String) -> Unit) {
     var viewPhase by rememberSaveable { mutableStateOf(current) }
     var editingSlot by rememberSaveable { mutableStateOf<String?>(null) }
     var editingAddition by rememberSaveable { mutableStateOf<String?>(null) }
+    var linkingPlan by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
     // Adding to a routine: first the routine whose picker is open, then the exercise chosen for its targets.
     var addingTo by rememberSaveable { mutableStateOf<String?>(null) }
     var adding by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
@@ -174,7 +183,22 @@ internal fun PlanScreen(env: AppEnv, onNavigate: (String) -> Unit) {
                     modifier = Modifier.testTag("plan-copy-note-${occurrence.id}")
                 )
                 Column {
+                    val circuits = state.plannedCircuits(occurrence, viewPhase)
                     planned.forEachIndexed { i, p ->
+                        // A superset or circuit opens with one quiet header row; its exercises follow as usual.
+                        circuits.firstOrNull { it.memberIds.first() == p.slotId }?.let { circuit ->
+                            Text(
+                                planCircuitHeader(circuit),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = accentText(),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                    .clickable(role = Role.Button, onClickLabel = "${circuit.noun} options") {
+                                        linkingPlan = occurrence.id to p.slotId
+                                    }
+                                    .wrapContentHeight(Alignment.CenterVertically)
+                                    .testTag("plan-circuit-header-${circuit.id}")
+                            )
+                        }
                         val name = env.exercise(p.exerciseId)?.name ?: p.exerciseId
                         val (reps, spoken) = plannedTargetLines(state.measureOf(p.exerciseId), p)
                         val slot = p.slot
@@ -285,14 +309,33 @@ internal fun PlanScreen(env: AppEnv, onNavigate: (String) -> Unit) {
         }
     }
 
+    /** "Superset with…" for a planned exercise that could join one, or its superset's options; else null. */
+    fun circuitLabel(routine: ScheduledRoutine, id: String): String? {
+        val saved = state.activePlanCircuit(routine, viewPhase, id)
+        val planned = state.plannedExercises(routine, viewPhase).find { it.slotId == id } ?: return null
+        return when {
+            saved != null -> "${circuitNoun(saved.memberIds.size)} options…"
+            state.measureOf(planned.exerciseId) == Measure.CARDIO -> null
+            state.planLinkCandidates(routine, viewPhase, id).isEmpty() -> null
+            else -> "Superset with…"
+        }
+    }
     val slot = slots.find { it.id == editingSlot }
-    if (slot != null) PlanSlotDialog(env, viewPhase, slot, onDismiss = { editingSlot = null })
+    val slotOwner = slot?.let { s -> week.find { r -> r is WorkoutTemplate && r.slots.any { it.id == s.id } } }
+    if (slot != null) PlanSlotDialog(env, viewPhase, slot, onDismiss = { editingSlot = null },
+        circuitLabel = slotOwner?.let { circuitLabel(it, slot.id) },
+        onCircuit = { editingSlot = null; slotOwner?.let { linkingPlan = it.id to slot.id } })
     val addition = state.planAdditions.find { it.id == editingAddition && it.phase == viewPhase }
     val additionOwner = addition?.let { a -> week.find { it.id == a.templateId } }
     if (addition != null && additionOwner != null) {
         PlanAdditionDialog(env, viewPhase, additionOwner, addition.exerciseId, existing = addition, source = null,
-            onDismiss = { editingAddition = null })
+            onDismiss = { editingAddition = null },
+            circuitLabel = circuitLabel(additionOwner, addition.id),
+            onCircuit = { editingAddition = null; linkingPlan = additionOwner.id to addition.id })
     }
+    linkingPlan?.let { (routineId, id) -> week.find { it.id == routineId }?.let { routine ->
+        PlanCircuitDialog(env, viewPhase, routine, id, onDismiss = { linkingPlan = null })
+    } }
     val pickingFor = week.find { it.id == addingTo }
     if (pickingFor != null) {
         val planned = state.plannedExercises(pickingFor, viewPhase)
@@ -456,7 +499,8 @@ private fun TotalLine(label: String, sets: Int, strong: Boolean = false) {
 }
 
 @Composable
-private fun PlanSlotDialog(env: AppEnv, phase: Phase, slot: PlanSlot, onDismiss: () -> Unit) {
+private fun PlanSlotDialog(env: AppEnv, phase: Phase, slot: PlanSlot, onDismiss: () -> Unit,
+                           circuitLabel: String? = null, onCircuit: () -> Unit = {}) {
     val target = env.state.targetFor(slot, phase)
     val key = "${phase.name}|${slot.id}|$target"
     var exerciseId by rememberSaveable(key) { mutableStateOf(target.exerciseId) }
@@ -521,6 +565,8 @@ private fun PlanSlotDialog(env: AppEnv, phase: Phase, slot: PlanSlot, onDismiss:
                     }) { Text("Use phase defaults") }
                 }
                 ErrorText(error)
+                if (circuitLabel != null) TextButton(onClick = onCircuit,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("plan-circuit")) { Text(circuitLabel) }
                 Spacer(Modifier.height(8.dp))
                 TextButton(
                     onClick = { confirmingRemove = true },

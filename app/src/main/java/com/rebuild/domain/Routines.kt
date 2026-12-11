@@ -50,10 +50,24 @@ fun AppState.linkedPlacements(routineId: String, phase: Phase): List<RoutinePlac
 fun AppState.allLinkedPlacements(routineId: String): List<RoutinePlacement> =
     placements.filter { it.routineId == routineId && !it.removedFromPlan }
 
-/** True when the copy's linked library routine now has a different name or exercises than the copy. */
+/** A scheduled copy's supersets and circuits as they are planned, with exercise IDs for members. */
+fun AppState.placementCircuits(placement: RoutinePlacement): List<Circuit> {
+    val additions = planAdditions.filter { it.templateId == placement.id && it.phase == placement.phase }
+        .associate { it.id to it.exerciseId }
+    return planCircuitsFor(placement.phase, placement.id).mapNotNull { circuit ->
+        circuit.copy(memberIds = circuit.memberIds.mapNotNull { additions[it] }).takeIf { it.memberIds.size >= 2 }
+    }
+}
+
+/**
+ * True when the copy's linked library routine now has a different name, exercises, or supersets and circuits than the
+ * copy. Circuits compare by their exercises and rest, never by ID (each copy has its own).
+ */
 fun AppState.libraryDiffers(placement: RoutinePlacement): Boolean {
     val routine = routines.find { it.id == placement.routineId } ?: return false
-    return routine.name != placement.name || routine.exercises != placementExercises(placement)
+    fun List<Circuit>.shape() = map { it.memberIds to it.roundRestSeconds }.toSet()
+    return routine.name != placement.name || routine.exercises != placementExercises(placement) ||
+        routine.circuits.shape() != placementCircuits(placement).shape()
 }
 
 /** One row of a routine being edited. Targets stay blank until the user enters them; nothing is guessed. */
@@ -73,8 +87,29 @@ data class DraftExercise(
     val totalDistance: Distance? = null
 )
 
+/** A superset or circuit being edited: its rows by [DraftExercise.key], in order. */
 @Serializable
-data class RoutineDraft(val name: String, val exercises: List<DraftExercise>)
+data class DraftCircuit(val id: String, val keys: List<String>, val roundRestSeconds: Int)
+
+@Serializable
+data class RoutineDraft(
+    val name: String,
+    val exercises: List<DraftExercise>,
+    val circuits: List<DraftCircuit> = emptyList()
+)
+
+/**
+ * The draft's supersets and circuits as saved: members by exercise ID, rows that are gone left out, and any left with
+ * fewer than two rows (or naming an exercise listed twice) dropped rather than refused.
+ */
+fun RoutineDraft.confirmedCircuits(): List<Circuit> {
+    val rows = exercises.associateBy { it.key }
+    val counts = exercises.groupingBy { it.exerciseId }.eachCount()
+    return circuits.mapNotNull { draft ->
+        val ids = draft.keys.mapNotNull { rows[it]?.exerciseId }.filter { (counts[it] ?: 0) == 1 }.distinct()
+        if (ids.size < 2) null else Circuit(draft.id, ids, draft.roundRestSeconds)
+    }
+}
 
 enum class DraftProblem {
     /** Sets, the rep range, the timed or distance minimum, the cardio total or rest is missing. */
@@ -130,10 +165,12 @@ fun AppState.confirmedExercises(draft: RoutineDraft): List<RoutineExercise>? = d
     }
 }
 
-fun CustomRoutine.draft(): RoutineDraft = RoutineDraft(name, exercises.map { it.draftRow(it.exerciseId) })
+fun CustomRoutine.draft(): RoutineDraft = RoutineDraft(name, exercises.map { it.draftRow(it.exerciseId) },
+    circuits.map { DraftCircuit(it.id, it.memberIds, it.roundRestSeconds) })
 
 fun AppState.placementDraft(placement: RoutinePlacement): RoutineDraft =
-    RoutineDraft(placement.name, placementExercises(placement).map { it.draftRow(it.exerciseId) })
+    RoutineDraft(placement.name, placementExercises(placement).map { it.draftRow(it.exerciseId) },
+        placementCircuits(placement).map { DraftCircuit(it.id, it.memberIds, it.roundRestSeconds) })
 
 private fun RoutineExercise.draftRow(key: String) =
     DraftExercise(key, exerciseId, sets, minReps, maxReps, restSeconds, perLeg, effortSeconds, effortDistance,
@@ -149,5 +186,7 @@ fun routineDraftFrom(workout: Workout): RoutineDraft = RoutineDraft(
     exercises = workout.exercises.map { entry ->
         DraftExercise(entry.id, entry.exercise.id, entry.targetSets, entry.minReps, entry.maxReps, entry.restSeconds,
             entry.perLeg, entry.effortSeconds, entry.effortDistance, entry.totalSeconds, entry.totalDistance)
-    }
+    },
+    // Row keys are the workout's entry IDs, which is what its circuits name.
+    circuits = workout.circuits.map { DraftCircuit(it.id, it.memberIds, it.roundRestSeconds) }
 )

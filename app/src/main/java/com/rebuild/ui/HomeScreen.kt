@@ -1,5 +1,8 @@
 package com.rebuild.ui
 
+import com.rebuild.domain.circuitOf
+import com.rebuild.domain.noun
+import com.rebuild.domain.plannedCircuits
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.remember
@@ -401,16 +404,24 @@ private fun ScheduledSessionCard(
                     .testTag(tag)
             ) { PlayLabel("Start ${template.name}") }
             if (targets.isNotEmpty()) {
+                val circuits = env.state.plannedCircuits(template, phase)
                 PreviewRows(targets, key = "planned-${template.id}") { i, target ->
+                    val linked = circuits.firstOrNull { target.slotId in it.memberIds }?.noun
                     val name = env.exercise(target.exerciseId)?.name ?: target.exerciseId
                     val measure = env.state.measureOf(target.exerciseId)
                     val short = shortTarget(measure, target.sets, target.minReps, target.maxReps, target.perLeg, target.goal)
                     val spoken = spokenTarget(measure, target.sets, target.minReps, target.maxReps, target.perLeg, target.goal)
                     SessionRow(
                         badge = { OrderBadge(i + 1) },
-                        name = { Text(name, style = MaterialTheme.typography.bodyLarge) },
+                        name = {
+                            Column {
+                                Text(name, style = MaterialTheme.typography.bodyLarge)
+                                if (linked != null) LinkedLabel(linked)
+                            }
+                        },
                         value = short,
-                        spoken = "Exercise ${i + 1}: $name" + (spoken?.let { ", $it" } ?: "")
+                        spoken = "Exercise ${i + 1}: $name" + (linked?.let { ", in a ${it.lowercase()}" } ?: "") +
+                            (spoken?.let { ", $it" } ?: "")
                     )
                 }
             }
@@ -694,7 +705,8 @@ private fun ActiveSessionCard(env: AppEnv, workout: Workout, onResume: () -> Uni
             }
             if (workout.exercises.isNotEmpty()) {
                 PreviewRows(workout.exercises, key = "active-${workout.id}") { i, we ->
-                    SessionExerciseRow(i, workout.exercises.size, we, opensHere = we.id == resumeAt?.id)
+                    SessionExerciseRow(i, workout.exercises.size, we, opensHere = we.id == resumeAt?.id,
+                        linked = workout.circuitOf(we.id)?.noun)
                 }
             }
             Row(
@@ -722,20 +734,23 @@ private fun ActiveSessionCard(env: AppEnv, workout: Workout, onResume: () -> Uni
 
 /** Read-only progress line matching the workout's exercise rail. */
 @Composable
-private fun SessionExerciseRow(index: Int, count: Int, we: WorkoutExercise, opensHere: Boolean) {
+private fun SessionExerciseRow(index: Int, count: Int, we: WorkoutExercise, opensHere: Boolean, linked: String? = null) {
     val met = we.goalMet()
     SessionRow(
         badge = { OrderBadge(index + 1, met = met, emphasized = opensHere) },
         name = {
-            Text(
-                we.exercise.name,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = if (opensHere) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (met && !opensHere) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
-            )
+            Column {
+                Text(
+                    we.exercise.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = if (opensHere) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (met && !opensHere) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+                )
+                if (linked != null) LinkedLabel(linked)
+            }
         },
         value = if (we.showsSkipped()) "Skipped" else we.progressText(),
-        spoken = "Exercise ${index + 1} of $count: ${we.exercise.name}, " +
+        spoken = "Exercise ${index + 1} of $count: ${we.exercise.name}, " + (linked?.let { "in a ${it.lowercase()}, " } ?: "") +
             we.progressDescription() + if (opensHere) ", Resume opens this exercise" else ""
     )
 }
@@ -794,4 +809,11 @@ internal fun splitStartNote(state: com.rebuild.domain.AppState, checklist: WeekC
                 " start next week."
         }
     return "$start $rest"
+}
+
+/** The quiet word under an exercise done back to back with others: "Superset" or "Circuit". */
+@Composable
+private fun LinkedLabel(noun: String) {
+    Text(noun, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.clearAndSetSemantics {})
 }

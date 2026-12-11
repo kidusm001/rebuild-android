@@ -1,5 +1,14 @@
 package com.rebuild.ui
 
+import com.rebuild.domain.Circuit
+import com.rebuild.domain.DraftCircuit
+import com.rebuild.domain.MAX_CIRCUIT_MEMBERS
+import com.rebuild.domain.circuitNoun
+import com.rebuild.domain.confirmedCircuits
+import com.rebuild.domain.movedKeepingCircuits
+import com.rebuild.domain.withCircuitsTogether
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.ui.semantics.Role
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.clickable
@@ -176,7 +185,13 @@ private val DraftSaver = Saver<RoutineDraft, String>(
 )
 
 @Serializable
-private data class RemovedRow(val index: Int, val row: DraftExercise)
+private data class RemovedRow(
+    val index: Int,
+    val row: DraftExercise,
+    /** The superset or circuit the row was in, and where. */
+    val circuitId: String? = null,
+    val circuitIndex: Int = -1
+)
 
 private val RemovedSaver = Saver<RemovedRow?, String>(
     save = { removed -> removed?.let { draftJson.encodeToString(RemovedRow.serializer(), it) } },
@@ -918,7 +933,7 @@ internal fun RoutineEditorScreen(
     initial: () -> RoutineDraft,
     saveLabel: String,
     onBack: () -> Unit,
-    toAction: (String, List<RoutineExercise>) -> Action,
+    toAction: (String, List<RoutineExercise>, List<Circuit>) -> Action,
     onSaved: () -> Unit
 ) {
     val state = env.state
@@ -932,6 +947,7 @@ internal fun RoutineEditorScreen(
     var removed by rememberSaveable(stateSaver = RemovedSaver) { mutableStateOf<RemovedRow?>(null) }
     var notice by rememberSaveable { mutableStateOf<String?>(null) }
     var reveal by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingCircuit by rememberSaveable { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val focus = LocalFocusManager.current
     val problems = state.draftProblems(draft, ownerId)
@@ -957,21 +973,36 @@ internal fun RoutineEditorScreen(
         reveal = row.key
         error = null
     }
+    // A superset or circuit stays together: its rows move among themselves, and others pass it whole.
+    fun moved(index: Int, to: Int): List<String>? {
+        val keys = draft.exercises.map { it.key }
+        if (index !in keys.indices || to !in keys.indices) return null
+        return movedKeepingCircuits(keys, draft.circuits.map { it.keys }, index, to).takeIf { it != keys }
+    }
     fun move(index: Int, to: Int) {
-        if (index !in draft.exercises.indices || to !in draft.exercises.indices) return
-        draft = draft.copy(exercises = draft.exercises.toMutableList().apply { add(to, removeAt(index)) })
+        val keys = moved(index, to) ?: return
+        val rows = draft.exercises.associateBy { it.key }
+        draft = draft.copy(exercises = keys.map { rows.getValue(it) })
     }
     fun remove(index: Int) {
         val row = draft.exercises.getOrNull(index) ?: return
-        draft = draft.copy(exercises = draft.exercises.filterIndexed { i, _ -> i != index })
-        removed = RemovedRow(index, row)
+        // Its place in a superset or circuit is remembered, so Undo puts it back there too.
+        val circuit = draft.circuits.firstOrNull { row.key in it.keys }
+        draft = draft.copy(exercises = draft.exercises.filterIndexed { i, _ -> i != index },
+            circuits = draft.circuits.map { it.copy(keys = it.keys - row.key) })
+        removed = RemovedRow(index, row, circuit?.id, circuit?.keys?.indexOf(row.key) ?: -1)
         notice = null
     }
     fun undoRemove() {
         val last = removed ?: return
         val rows = draft.exercises.toMutableList()
         rows.add(last.index.coerceIn(0, rows.size), last.row)
-        draft = draft.copy(exercises = rows)
+        draft = draft.copy(exercises = rows, circuits = draft.circuits.map { circuit ->
+            if (circuit.id != last.circuitId) circuit
+            else circuit.copy(keys = circuit.keys.toMutableList().apply {
+                add(last.circuitIndex.coerceIn(0, size), last.row.key)
+            })
+        }).withCircuitsTogether()
         removed = null
         reveal = last.row.key
     }
@@ -989,7 +1020,7 @@ internal fun RoutineEditorScreen(
         if (first != null) reveal = first.key
         if (error != null) return
         val exercises = state.confirmedExercises(draft) ?: return
-        env.runner.run(toAction(name, exercises), onError = { error = it }, onSuccess = onSaved)
+        env.runner.run(toAction(name, exercises, draft.confirmedCircuits()), onError = { error = it }, onSuccess = onSaved)
     }
 
     // Keys are unique by construction; index keys are only a guard against a corrupted saved draft.
@@ -1023,6 +1054,19 @@ internal fun RoutineEditorScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             itemsIndexed(draft.exercises, key = { index, row -> if (distinctKeys) "row/${row.key}" else "row-index/$index" }) { index, row ->
+                // A superset or circuit opens with a quiet header that edits it.
+                draft.circuits.firstOrNull { it.keys.size >= 2 && it.keys.first() == row.key }?.let { circuit ->
+                    Text(
+                        "${circuitNoun(circuit.keys.size)} · ${formatRest(circuit.roundRestSeconds)} rest after each round",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = accentText(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .clickable(enabled = !env.runner.busy, role = Role.Button,
+                                onClickLabel = "${circuitNoun(circuit.keys.size)} options") { editingCircuit = circuit.id }
+                            .wrapContentHeight(Alignment.CenterVertically)
+                            .testTag("draft-circuit-header-$index")
+                    )
+                }
                 val name = nameOf(row.exerciseId)
                 val measure = state.measureOf(row.exerciseId)
                 DraftRow(
@@ -1036,6 +1080,8 @@ internal fun RoutineEditorScreen(
                     onOpen = { editing = row.key },
                     onUp = { move(index, index - 1) },
                     onDown = { move(index, index + 1) },
+                    canUp = moved(index, index - 1) != null,
+                    canDown = moved(index, index + 1) != null,
                     onRemove = { remove(index) }
                 )
             }
@@ -1043,6 +1089,16 @@ internal fun RoutineEditorScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     removed?.let { last -> UndoLine("Removed ${nameOf(last.row.exerciseId)}.", ::undoRemove) { removed = null } }
                     notice?.let { NoticeLine(it) { notice = null } }
+                    val linkable = draft.exercises.count { state.measureOf(it.exerciseId) != Measure.CARDIO }
+                    if (linkable >= 2) OutlinedButton(
+                        onClick = { editingCircuit = NEW_CIRCUIT },
+                        enabled = !env.runner.busy,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("routine-add-circuit")
+                    ) {
+                        RebuildIcon(R.drawable.ic_plus, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Superset or circuit")
+                    }
                     OutlinedButton(
                         onClick = { picking = true },
                         enabled = draft.exercises.size < MAX_WORKOUT_EXERCISES && !env.runner.busy,
@@ -1103,6 +1159,24 @@ internal fun RoutineEditorScreen(
             pending = null
         }
     }
+    editingCircuit?.let { id ->
+        DraftCircuitDialog(
+            rows = draft.exercises.filter { state.measureOf(it.exerciseId) != Measure.CARDIO },
+            circuits = draft.circuits.filter { it.keys.size >= 2 },
+            editing = draft.circuits.find { it.id == id },
+            nameOf = ::nameOf,
+            onDismiss = { editingCircuit = null },
+            onUnlink = { circuit ->
+                draft = draft.copy(circuits = draft.circuits.filterNot { it.id == circuit.id })
+                editingCircuit = null
+            }
+        ) { circuit ->
+            // Its rows leave any other superset, including one kept only so Undo can restore a removed row.
+            draft = draft.copy(circuits = draft.circuits.filterNot { it.id == circuit.id }
+                .map { it.copy(keys = it.keys - circuit.keys.toSet()) } + circuit).withCircuitsTogether()
+            editingCircuit = null
+        }
+    }
     if (discarding) ConfirmDialog(
         title = "Discard changes?",
         text = "Your changes to this routine aren't saved.",
@@ -1127,7 +1201,9 @@ private fun DraftRow(
     onOpen: () -> Unit,
     onUp: () -> Unit,
     onDown: () -> Unit,
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    canUp: Boolean = index > 0,
+    canDown: Boolean = index < count - 1
 ) {
     val stacked = LocalDensity.current.fontScale > 1.3f
     Column(Modifier.testTag("draft-row-$index")) {
@@ -1155,9 +1231,9 @@ private fun DraftRow(
                     }
                 }
             }
-            if (!stacked) DraftRowControls(name, index, count, enabled, onUp, onDown, onRemove)
+            if (!stacked) DraftRowControls(name, index, count, enabled && canUp, enabled && canDown, enabled, onUp, onDown, onRemove)
         }
-        if (stacked) Row(Modifier.align(Alignment.End)) { DraftRowControls(name, index, count, enabled, onUp, onDown, onRemove) }
+        if (stacked) Row(Modifier.align(Alignment.End)) { DraftRowControls(name, index, count, enabled && canUp, enabled && canDown, enabled, onUp, onDown, onRemove) }
     }
 }
 
@@ -1166,15 +1242,17 @@ private fun DraftRowControls(
     name: String,
     index: Int,
     count: Int,
+    canUp: Boolean,
+    canDown: Boolean,
     enabled: Boolean,
     onUp: () -> Unit,
     onDown: () -> Unit,
     onRemove: () -> Unit
 ) {
-    IconButton(onClick = onUp, enabled = enabled && index > 0, modifier = Modifier.testTag("draft-up-$index")) {
+    IconButton(onClick = onUp, enabled = canUp, modifier = Modifier.testTag("draft-up-$index")) {
         RebuildIcon(R.drawable.ic_arrow_up, contentDescription = "Move $name up")
     }
-    IconButton(onClick = onDown, enabled = enabled && index < count - 1, modifier = Modifier.testTag("draft-down-$index")) {
+    IconButton(onClick = onDown, enabled = canDown, modifier = Modifier.testTag("draft-down-$index")) {
         RebuildIcon(R.drawable.ic_arrow_down, contentDescription = "Move $name down")
     }
     IconButton(onClick = onRemove, enabled = enabled, modifier = Modifier.testTag("draft-remove-$index")) {
@@ -1326,4 +1404,80 @@ private fun DraftTargetsDialog(
             dismissButton = { TextButton(onClick = { switching = false }) { Text("Cancel") } }
         )
     }
+}
+
+private const val NEW_CIRCUIT = "new-circuit"
+
+/** The draft with every superset or circuit's rows sitting together, in its order, where its first row is. */
+private fun RoutineDraft.withCircuitsTogether(): RoutineDraft {
+    val linked = circuits.filter { it.keys.size >= 2 }.map { it.keys }
+    return copy(exercises = exercises.withCircuitsTogether(linked) { it.key })
+}
+
+/**
+ * Makes or edits one superset or circuit of a routine being edited: which rows are done back to back, in their order,
+ * and the rest after each round. Rows already in another one aren't offered. Nothing is chosen for a new one.
+ */
+@Composable
+private fun DraftCircuitDialog(
+    rows: List<DraftExercise>,
+    circuits: List<DraftCircuit>,
+    editing: DraftCircuit?,
+    nameOf: (String) -> String,
+    onDismiss: () -> Unit,
+    onUnlink: (DraftCircuit) -> Unit,
+    onSave: (DraftCircuit) -> Unit
+) {
+    val elsewhere = circuits.filter { it.id != editing?.id }.flatMap { it.keys }.toSet()
+    val offered = rows.filter { it.key !in elsewhere }
+    var chosen by rememberSaveable(editing?.id) { mutableStateOf(editing?.keys.orEmpty()) }
+    val defaultRest = editing?.roundRestSeconds ?: rows.mapNotNull { it.restSeconds }.maxOrNull() ?: 90
+    var restText by rememberSaveable(editing?.id) { mutableStateOf(defaultRest.toString()) }
+    var error by rememberSaveable(editing?.id) { mutableStateOf<String?>(null) }
+    fun save() {
+        val rest = restText.trim().toIntOrNull()?.takeIf { it in REST_SECONDS_RANGE }
+        error = when {
+            chosen.size < 2 -> "Choose at least two exercises to do back to back."
+            chosen.size > MAX_CIRCUIT_MEMBERS -> "A circuit links at most $MAX_CIRCUIT_MEMBERS exercises."
+            rest == null -> "Choose the rest after each round."
+            else -> null
+        }
+        if (error != null) return
+        // In the routine's order, which is the order they're done in.
+        val order = rows.map { it.key }
+        onSave(DraftCircuit(editing?.id ?: newId(), chosen.sortedBy { order.indexOf(it) }, rest!!))
+    }
+    AdaptiveDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(if (chosen.size > 2) "Circuit" else "Superset")
+                Text("Back to back, resting after each round", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        text = {
+            Column(Modifier.testTag("draft-circuit-rows"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                offered.forEachIndexed { index, row ->
+                    CheckRow(nameOf(row.exerciseId), checked = row.key in chosen, tonal = true,
+                        onCheckedChange = { on -> chosen = if (on) chosen + row.key else chosen - row.key },
+                        modifier = Modifier.testTag("draft-circuit-row-$index"))
+                }
+            }
+            if (chosen.size >= 2) Text("They'll sit together in the routine, in this order.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            DurationPickerField(restText, { restText = it }, "Rest after each round",
+                Modifier.fillMaxWidth().testTag("draft-circuit-rest"), allowBlank = false)
+            ErrorText(error)
+        },
+        neutralButton = editing?.let { circuit ->
+            { TextButton(onClick = { onUnlink(circuit) }, modifier = Modifier.testTag("draft-circuit-unlink")) { Text("Unlink") } }
+        },
+        confirmButton = {
+            TextButton(onClick = ::save, modifier = Modifier.testTag("draft-circuit-save")) {
+                Text(if (editing == null) "Link" else "Save")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }

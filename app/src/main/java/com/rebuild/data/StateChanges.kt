@@ -22,15 +22,16 @@ internal object StateChanges {
             SnapshotCodec.timestamp(action.now)
             SnapshotCodec.startDate(action.startDate, action.now)
             // The workout copies what this occurrence asks for now; later plan edits never reach it.
+            val entries = state.plannedExercises(template, phase).map { planned ->
+                val definition = library(state, planned.exerciseId)
+                planned.slotId to WorkoutExercise(newId(), planned.slotId, definition.copy(),
+                    planned.sets, planned.baselineSets, planned.upperSets, planned.minReps, planned.maxReps,
+                    if (definition.measured) null else phase.targetRir, planned.restSeconds, planned.perLeg,
+                    entryLoadUnit = definition.preferredLoadUnit).withGoal(planned.goal)
+            }
             val workout = Workout(newId(), template.id, template.name, phase, action.now,
-                startDate = action.startDate,
-                exercises = state.plannedExercises(template, phase).map { planned ->
-                    val definition = library(state, planned.exerciseId)
-                    WorkoutExercise(newId(), planned.slotId, definition.copy(),
-                        planned.sets, planned.baselineSets, planned.upperSets, planned.minReps, planned.maxReps,
-                        if (definition.measured) null else phase.targetRir, planned.restSeconds, planned.perLeg,
-                        entryLoadUnit = definition.preferredLoadUnit).withGoal(planned.goal)
-                })
+                startDate = action.startDate, exercises = entries.map { it.second },
+                circuits = copiedCircuits(state.plannedCircuits(template, phase), entries.toMap()))
             state.copy(workouts = state.workouts + workout, activeWorkoutId = workout.id, restTimer = null)
         }
         is Action.StartExtraWorkout -> {
@@ -43,13 +44,18 @@ internal object StateChanges {
             }
             // A routine started as an extra session lists its exercises as optional ones with its goals: real
             // training outside the plan that never counts for the week.
-            val workout = Workout(newId(), null, routine?.name ?: EXTRA_WORKOUT_NAME, phase, action.now,
-                startDate = action.startDate, exercises = routine?.exercises.orEmpty().map { goal ->
+            val circuits = routine?.circuits.orEmpty().resolvedAgainst(routine?.exercises.orEmpty()
+                .filter { library(state, it.exerciseId).measure != Measure.CARDIO }.map { it.exerciseId }.toSet())
+            val entries = routine?.exercises.orEmpty()
+                .withCircuitsTogether(circuits.map { it.memberIds }) { it.exerciseId }.map { goal ->
                     val definition = library(state, goal.exerciseId)
-                    WorkoutExercise(newId(), null, definition.copy(), goal.sets, null, null, goal.minReps,
-                        goal.maxReps, null, goal.restSeconds, goal.perLeg,
+                    goal.exerciseId to WorkoutExercise(newId(), null, definition.copy(), goal.sets, null, null,
+                        goal.minReps, goal.maxReps, null, goal.restSeconds, goal.perLeg,
                         entryLoadUnit = definition.preferredLoadUnit, optional = true).withGoal(goal.measuredGoal)
-                })
+                }
+            val workout = Workout(newId(), null, routine?.name ?: EXTRA_WORKOUT_NAME, phase, action.now,
+                startDate = action.startDate, exercises = entries.map { it.second },
+                circuits = copiedCircuits(circuits, entries.toMap()))
             state.copy(workouts = state.workouts + workout, activeWorkoutId = workout.id, restTimer = null)
         }
         is Action.SaveRoutine -> saveRoutine(state, action)
@@ -90,13 +96,13 @@ internal object StateChanges {
         }
         is Action.SavePlacement -> {
             val placement = livePlacement(state, action.placementId)
-            replaceCopy(state, placement, action.name, action.exercises)
+            replaceCopy(state, placement, action.name, action.exercises, action.circuits)
         }
         is Action.UpdatePlacementFromRoutine -> {
             val placement = livePlacement(state, action.placementId)
             val routine = state.routines.find { it.id == placement.routineId }
                 ?: throw RepositoryException("This copy is no longer linked to a routine in your library.")
-            replaceCopy(state, placement, routine.name, routine.exercises)
+            replaceCopy(state, placement, routine.name, routine.exercises, routine.circuits)
         }
         is Action.AddWorkoutExercise -> addWorkoutExercise(state, action)
         is Action.MoveWorkoutExercise -> {
@@ -104,10 +110,71 @@ internal object StateChanges {
             val from = workout.exercises.indexOfFirst { it.id == action.entryId }
             ensure(from >= 0, "This exercise is not part of the workout.")
             ensure(action.toIndex in workout.exercises.indices, "That position is outside this workout.")
-            // Only this session's order changes; the plan keeps its own order.
-            if (from == action.toIndex) state else editWorkout(state, workout.id) {
-                it.copy(exercises = it.exercises.toMutableList().apply { add(action.toIndex, removeAt(from)) })
+            // Only this session's order changes; the plan keeps its own order. A superset or circuit stays together:
+            // its members move only among themselves, and anything else passes over it whole.
+            val ids = movedKeepingCircuits(workout.exercises.map { it.id }, workout.circuits.map { it.memberIds },
+                from, action.toIndex)
+            if (ids == workout.exercises.map { it.id }) state else editWorkout(state, workout.id) {
+                it.copy(exercises = ids.map { id -> it.exercises.first { e -> e.id == id } }).withMemberOrder()
             }
+        }
+        is Action.LinkWorkoutExercises -> linkWorkoutExercises(state, action)
+        is Action.UnlinkWorkoutExercise -> {
+            val workout = state.workouts.find { it.id == action.workoutId }
+                ?: throw RepositoryException("This workout no longer exists.")
+            val circuit = workout.circuitOf(action.entryId) ?: return state
+            val rest = circuit.memberIds - action.entryId
+            // The exercise leaves the block: it moves to just after it, so the rest of the block stays together.
+            val ids = workout.exercises.map { it.id }.toMutableList()
+            val lastMember = circuit.memberIds.maxOf { ids.indexOf(it) }
+            ids.remove(action.entryId)
+            ids.add(lastMember.coerceAtMost(ids.size), action.entryId)
+            withCircuitsChanged(state, workout.id) {
+                it.copy(exercises = ids.map { id -> it.exercises.first { e -> e.id == id } },
+                    circuits = it.circuits.map { c -> if (c.id == circuit.id) c.copy(memberIds = rest) else c })
+                    .prunedCircuits()
+            }
+        }
+        is Action.DissolveCircuit -> {
+            val workout = state.workouts.find { it.id == action.workoutId }
+                ?: throw RepositoryException("This workout no longer exists.")
+            if (workout.circuits.none { it.id == action.circuitId }) state
+            else withCircuitsChanged(state, workout.id) { it.copy(circuits = it.circuits.filterNot { c -> c.id == action.circuitId }) }
+        }
+        is Action.SetCircuitRest -> {
+            SnapshotCodec.rest(action.seconds)
+            val workout = state.workouts.find { it.id == action.workoutId }
+                ?: throw RepositoryException("This workout no longer exists.")
+            ensure(workout.circuits.any { it.id == action.circuitId }, "This superset or circuit no longer exists.")
+            editWorkout(state, workout.id) {
+                it.copy(circuits = it.circuits.map { c -> if (c.id == action.circuitId) c.copy(roundRestSeconds = action.seconds) else c })
+            }
+        }
+        is Action.MoveCircuit -> {
+            val workout = liveWorkout(state, action.workoutId, "Reorder exercises in the active workout.")
+            val circuit = workout.circuits.find { it.id == action.circuitId }
+                ?: throw RepositoryException("This superset or circuit no longer exists.")
+            val ids = movedBlock(workout.exercises.map { it.id }, workout.circuits.map { it.memberIds },
+                circuit.memberIds, action.toPosition)
+            if (ids == workout.exercises.map { it.id }) state else editWorkout(state, workout.id) {
+                it.copy(exercises = ids.map { id -> it.exercises.first { e -> e.id == id } })
+            }
+        }
+        is Action.SavePlanCircuit -> savePlanCircuit(state, action)
+        is Action.RemovePlanCircuit -> state.copy(planCircuits = state.planCircuits.filterNot {
+            it.phase == action.phase && it.routineId == action.routineId && it.circuit.id == action.circuitId
+        })
+        is Action.MovePlannedCircuit -> {
+            val routine = state.scheduledRoutines(action.phase).find { it.id == action.routineId }
+                ?: throw RepositoryException("This routine is no longer on this phase's week.")
+            val circuit = state.plannedCircuits(routine, action.phase).find { it.id == action.circuitId }
+                ?: throw RepositoryException("This superset or circuit is no longer planned.")
+            val planned = state.plannedExercises(routine, action.phase).map { it.slotId }
+            val ids = movedBlock(planned, state.plannedCircuits(routine, action.phase).map { it.memberIds },
+                circuit.memberIds, action.toPosition)
+            if (ids == planned) state else state.copy(planOrders = state.planOrders.filterNot {
+                it.phase == action.phase && it.routineId == routine.id
+            } + PlanOrder(action.phase, routine.id, ids))
         }
         is Action.RemoveWorkoutExercise -> removeWorkoutExercise(state, action)
         is Action.SetSkipped -> setSkipped(state, action)
@@ -178,13 +245,20 @@ internal object StateChanges {
         is Action.MovePlannedExercise -> {
             val routine = state.scheduledRoutines(action.phase).find { it.id == action.routineId }
                 ?: throw RepositoryException("This routine is no longer on this phase's week.")
-            val ids = state.plannedExercises(routine, action.phase).map { it.slotId }.toMutableList()
-            val from = ids.indexOf(action.slotId)
+            val planned = state.plannedExercises(routine, action.phase).map { it.slotId }
+            val from = planned.indexOf(action.slotId)
             ensure(from >= 0, "This exercise is no longer in ${routine.name}.")
-            val to = action.toIndex.coerceIn(0, ids.lastIndex)
-            if (from == to) state else {
-                ids.add(to, ids.removeAt(from))
-                state.copy(planOrders = state.planOrders.filterNot {
+            val to = action.toIndex.coerceIn(0, planned.lastIndex)
+            val ids = movedKeepingCircuits(planned, state.plannedCircuits(routine, action.phase).map { it.memberIds },
+                from, to)
+            if (ids == planned) state else {
+                // A planned circuit lists its members in the order they're done, so a move inside it reorders it too.
+                state.copy(planCircuits = state.planCircuits.map { saved ->
+                    if (saved.phase != action.phase || saved.routineId != routine.id) saved
+                    else saved.copy(circuit = saved.circuit.copy(memberIds = saved.circuit.memberIds.sortedBy {
+                        ids.indexOf(it).let { at -> if (at < 0) Int.MAX_VALUE else at }
+                    }))
+                }, planOrders = state.planOrders.filterNot {
                     it.phase == action.phase && it.routineId == routine.id
                 } + PlanOrder(action.phase, routine.id, ids))
             }
@@ -192,7 +266,7 @@ internal object StateChanges {
         is Action.SaveSet -> {
             SnapshotCodec.id(action.setId)
             SnapshotCodec.timestamp(action.now)
-            var timer = state.restTimer
+            var newTurn = false
             val changed = editExercise(state, action.workoutId, action.exerciseId) { exercise ->
                 SnapshotCodec.validateSet(exercise.exercise, action.kg, action.reps, action.rir,
                     action.loadUnit, action.plates)
@@ -210,14 +284,12 @@ internal object StateChanges {
                 }
                 val set = LoggedSet.of(action.setId, action.kg, action.reps, action.rir, action.warmup,
                     previous?.completedAt ?: action.now, action.loadUnit, action.plates, previous?.groupId)
-                if (previous == null && !set.warmup && state.activeWorkoutId == action.workoutId) {
-                    timer = RestTimer(newId(), action.workoutId, action.exerciseId,
-                        action.now + exercise.restSeconds * 1000L)
-                }
+                newTurn = previous == null && !set.warmup && state.activeWorkoutId == action.workoutId
                 exercise.copy(sets = if (previous == null) exercise.sets + set else
                     exercise.sets.map { if (it.id == set.id) set else it })
             }
-            changed.copy(restTimer = timer)
+            if (newTurn) changed.copy(restTimer = restAfterTurn(state, changed, action.workoutId, action.exerciseId,
+                action.now)) else changed
         }
         is Action.LogStage -> logStage(state, action)
         is Action.LogDrop -> logDrop(state, action)
@@ -233,7 +305,7 @@ internal object StateChanges {
                 current.copy(setGroups = current.setGroups.map {
                     if (it.id == group.id) it.copy(finishedAt = action.now) else it
                 })
-            }.copy(restTimer = RestTimer(newId(), workout.id, exercise.id, action.now + exercise.restSeconds * 1000L))
+            }.let { it.copy(restTimer = restAfterTurn(state, it, workout.id, exercise.id, action.now)) }
         }
         is Action.AddStage -> {
             SnapshotCodec.id(action.setId)
@@ -380,7 +452,8 @@ internal object StateChanges {
                 val workout = liveWorkout(state, action.workoutId, "Rest is timed in the active workout.")
                 val entry = workout.exercises.find { it.id == action.exerciseId }
                     ?: throw RepositoryException("This exercise is not part of the workout.")
-                ensure(entry.exercise.measure == Measure.CARDIO,
+                // Cardio never rests by itself; in a superset or circuit a rest mid-round is the exercise's own.
+                ensure(entry.exercise.measure == Measure.CARDIO || workout.circuitOf(entry.id) != null,
                     "Rest starts by itself when you log a set of ${entry.exercise.name}.")
                 requireNoOpenGroup(workout)
                 requireNotTiming(state, workout.id)
@@ -634,9 +707,17 @@ internal object StateChanges {
                 }
             }
         }
-        // The set just got longer, so its rest starts again from the drop.
-        return changed.copy(restTimer = RestTimer(newId(), workout.id, exercise.id,
-            action.now + exercise.restSeconds * 1000L))
+        // The set just got longer, so its rest starts again from the drop. In a superset or circuit only the rest that
+        // followed this very set starts again (the round's, or its own after an extra set); mid-round there is none.
+        val circuit = workout.circuitOf(exercise.id)
+        val timer = state.restTimer
+        return changed.copy(restTimer = when {
+            circuit == null -> RestTimer(newId(), workout.id, exercise.id, action.now + exercise.restSeconds * 1000L)
+            timer == null || timer.shortPause || timer.exerciseId != exercise.id -> timer
+            timer.circuitId == circuit.id -> RestTimer(newId(), workout.id, exercise.id,
+                action.now + circuit.roundRestSeconds * 1000L, circuitId = circuit.id)
+            else -> RestTimer(newId(), workout.id, exercise.id, action.now + exercise.restSeconds * 1000L)
+        })
     }
 
     /**
@@ -741,8 +822,11 @@ internal object StateChanges {
         requireNotStopwatchEntry(state, workout.id, entry, "removing it")
         ensure(workout.finishedAt == null || workout.exercises.size > 1,
             "A finished workout keeps at least one exercise. Delete its sets instead.")
-        val changed = editWorkout(state, workout.id) { it.copy(exercises = it.exercises.filterNot { e -> e.id == entry.id }) }
-        val timer = state.restTimer
+        // Its superset or circuit keeps the others; one left with a single exercise is no longer linked.
+        val changed = withCircuitsChanged(state, workout.id) {
+            it.copy(exercises = it.exercises.filterNot { e -> e.id == entry.id }).prunedCircuits()
+        }
+        val timer = changed.restTimer
         return if (timer != null && timer.workoutId == workout.id && timer.exerciseId == entry.id)
             changed.copy(restTimer = null) else changed
     }
@@ -771,6 +855,9 @@ internal object StateChanges {
         val entry = workout.exercises.find { it.id == action.entryId }
             ?: throw RepositoryException("This exercise is not part of the workout.")
         ensure(entry.optional, "Use Adjust today to change a planned exercise's target.")
+        ensure(action.sets != null || workout.circuitOf(entry.id) == null, "${entry.exercise.name} is in a " +
+            "${workout.circuitOf(entry.id)?.noun?.lowercase()}, so it needs a set goal. Take it out of the " +
+            "${workout.circuitOf(entry.id)?.noun?.lowercase()} first.")
         val goal = MeasuredGoal(action.effortSeconds, action.effortDistance, action.totalSeconds, action.totalDistance)
         SnapshotCodec.goal(entry.exercise.measure, required = false, action.sets, action.minReps, action.maxReps, goal)
         SnapshotCodec.rest(action.restSeconds)
@@ -883,6 +970,8 @@ internal object StateChanges {
         if (substituted) requireNotStopwatchEntry(state, workout.id, entry, "swapping it")
         when {
             entry.optional -> {
+                ensure(action.sets != null || workout.circuitOf(entry.id) == null, "${entry.exercise.name} is in a " +
+                    "${workout.circuitOf(entry.id)?.noun?.lowercase()}, so it needs a set goal.")
                 SnapshotCodec.goal(measure, required = false, action.sets, entry.minReps, entry.maxReps, entry.measuredGoal)
                 SnapshotCodec.rest(action.restSeconds)
             }
@@ -978,7 +1067,8 @@ internal object StateChanges {
             ensure(state.routines.size < MAX_ROUTINES, "Your library can hold $MAX_ROUTINES routines. Delete one first.")
         }
         checkRoutineExercises(state, action.exercises, ownerId = action.id)
-        val routine = CustomRoutine(action.id, action.name, action.exercises)
+        checkRoutineCircuits(state, action.exercises, action.circuits)
+        val routine = CustomRoutine(action.id, action.name, action.exercises, action.circuits)
         return state.copy(routines = if (existing == null) state.routines + routine
             else state.routines.map { if (it.id == routine.id) routine else it })
     }
@@ -1025,11 +1115,16 @@ internal object StateChanges {
             "There are too many saved plan changes.")
         val settled = settleDay(state, action.phase, action.weekday, action.alongside, action.replacingId, movingId = null)
         val placement = RoutinePlacement(action.placementId, action.phase, action.weekday, routine.name, routine.id)
+        val additions = routine.exercises.map {
+            PlanAddition(newId(), action.phase, placement.id, it.exerciseId, it.sets, it.minReps, it.maxReps,
+                it.restSeconds, it.perLeg, it.effortSeconds, it.effortDistance, it.totalSeconds, it.totalDistance)
+        }
+        ensure(settled.planCircuits.size + routine.circuits.size <= MAX_PLAN_ADDITIONS,
+            "There are too many saved supersets and circuits.")
         return settled.copy(placements = settled.placements + placement,
-            planAdditions = settled.planAdditions + routine.exercises.map {
-                PlanAddition(newId(), action.phase, placement.id, it.exerciseId, it.sets, it.minReps, it.maxReps,
-                    it.restSeconds, it.perLeg, it.effortSeconds, it.effortDistance, it.totalSeconds, it.totalDistance)
-            })
+            planAdditions = settled.planAdditions + additions,
+            planCircuits = settled.planCircuits + copiedCircuits(routine.circuits,
+                additions.associateBy { it.exerciseId }).map { PlanCircuit(action.phase, placement.id, it) })
     }
 
     /**
@@ -1068,7 +1163,8 @@ internal object StateChanges {
                 placements = if (referenced) state.placements.map {
                     if (it.id == occurrence.id) it.copy(removedFromPlan = true) else it
                 } else state.placements.filterNot { it.id == occurrence.id },
-                planAdditions = state.planAdditions.filterNot { it.templateId == occurrence.id })
+                planAdditions = state.planAdditions.filterNot { it.templateId == occurrence.id },
+                planCircuits = state.planCircuits.filterNot { it.routineId == occurrence.id })
         }
     }
 
@@ -1077,22 +1173,30 @@ internal object StateChanges {
             ?: throw RepositoryException("This routine is no longer on your weekly plan.")
 
     /** A copy's own name and exercises in order; kept exercises keep their plan IDs, so past workouts stay linked. */
-    private fun replaceCopy(state: AppState, placement: RoutinePlacement, name: String, exercises: List<RoutineExercise>): AppState {
+    private fun replaceCopy(state: AppState, placement: RoutinePlacement, name: String, exercises: List<RoutineExercise>,
+                            circuits: List<Circuit>): AppState {
         SnapshotCodec.routineName(name)
         checkRoutineExercises(state, exercises, ownerId = placement.id)
+        checkRoutineCircuits(state, exercises, circuits)
         val current = state.planAdditions.filter { it.templateId == placement.id }
         val others = state.planAdditions.filterNot { it.templateId == placement.id }
         ensure(others.size + exercises.size <= MAX_PLAN_ADDITIONS, "There are too many saved plan changes.")
+        ensure(state.planCircuits.count { it.routineId != placement.id } + circuits.size <= MAX_PLAN_ADDITIONS,
+            "There are too many saved supersets and circuits.")
+        val additions = exercises.map { exercise ->
+            PlanAddition(current.find { it.exerciseId == exercise.exerciseId }?.id ?: newId(), placement.phase,
+                placement.id, exercise.exerciseId, exercise.sets, exercise.minReps, exercise.maxReps,
+                exercise.restSeconds, exercise.perLeg, exercise.effortSeconds, exercise.effortDistance,
+                exercise.totalSeconds, exercise.totalDistance)
+        }
         return state.copy(
             placements = state.placements.map { if (it.id == placement.id) it.copy(name = name) else it },
-            // The copy's exercises now come in the order just saved.
+            // The copy's exercises now come in the order just saved, with the supersets and circuits just saved.
             planOrders = state.planOrders.filterNot { it.routineId == placement.id },
-            planAdditions = others + exercises.map { exercise ->
-                PlanAddition(current.find { it.exerciseId == exercise.exerciseId }?.id ?: newId(), placement.phase,
-                    placement.id, exercise.exerciseId, exercise.sets, exercise.minReps, exercise.maxReps,
-                    exercise.restSeconds, exercise.perLeg, exercise.effortSeconds, exercise.effortDistance,
-                    exercise.totalSeconds, exercise.totalDistance)
-            })
+            planAdditions = others + additions,
+            planCircuits = state.planCircuits.filterNot { it.routineId == placement.id } +
+                copiedCircuits(circuits, additions.associateBy { it.exerciseId })
+                    .map { PlanCircuit(placement.phase, placement.id, it) })
     }
 
     /**
@@ -1144,8 +1248,8 @@ internal object StateChanges {
             action.plates, action.now)
         val changed = editExercise(state, workout.id, entry.id) { it.copy(efforts = it.efforts + effort) }
             .let { if (watch != null) it.copy(stopwatch = null) else it }
-        return if (live && entry.exercise.measure != Measure.CARDIO) changed.copy(restTimer = RestTimer(newId(),
-            workout.id, entry.id, action.now + entry.restSeconds * 1000L)) else changed
+        return if (live && entry.exercise.measure != Measure.CARDIO) changed.copy(restTimer = restAfterTurn(state,
+            changed, workout.id, entry.id, action.now)) else changed
     }
 
     private fun startStopwatch(state: AppState, action: Action.StartStopwatch): AppState {
@@ -1304,6 +1408,159 @@ internal object StateChanges {
         state.copy(overrides = state.overrides.filterNot {
             it.phase == target.phase && it.slotId == target.slotId && it.gear == target.gear
         } + target)
+
+    /**
+     * Copies [circuits] for a new owner: each gets a fresh ID, so the same plan or routine started or scheduled twice
+     * never shares one, and its members become the IDs [members] gives them. Unknown members are left out.
+     */
+    private fun <T> copiedCircuits(circuits: List<Circuit>, members: Map<String, T>): List<Circuit> = circuits.mapNotNull {
+        circuit ->
+        val ids = circuit.memberIds.mapNotNull { id ->
+            when (val member = members[id]) {
+                is WorkoutExercise -> member.id
+                is PlanAddition -> member.id
+                else -> null
+            }
+        }
+        if (ids.size < 2) null else Circuit(newId(), ids, circuit.roundRestSeconds)
+    }
+
+    /** The rest after a new turn on [entryId] of the active workout: its own, none mid-round, or the round's. */
+    private fun restAfterTurn(before: AppState, after: AppState, workoutId: String, entryId: String, now: Long): RestTimer? {
+        val was = before.workouts.first { it.id == workoutId }
+        val workout = after.workouts.first { it.id == workoutId }
+        val entry = workout.exercises.first { it.id == entryId }
+        return when (val rest = circuitRestAfterTurn(was, workout, entryId)) {
+            CircuitRest.Own -> RestTimer(newId(), workoutId, entryId, now + entry.restSeconds * 1000L)
+            // The round goes on: any rest, a short pause or a round rest still counting from before, is over.
+            CircuitRest.None -> null
+            is CircuitRest.Round -> RestTimer(newId(), workoutId, entryId, now + rest.circuit.roundRestSeconds * 1000L,
+                circuitId = rest.circuit.id)
+        }
+    }
+
+    /** A workout's circuits list their members in session order, the order they're done in. */
+    private fun Workout.withMemberOrder(): Workout {
+        val at = exercises.withIndex().associate { it.value.id to it.index }
+        return copy(circuits = circuits.map { c -> c.copy(memberIds = c.memberIds.sortedBy { at[it] ?: Int.MAX_VALUE }) })
+    }
+
+    /**
+     * Edits a workout's circuits. A rest that followed a round of a circuit that no longer exists keeps running as a
+     * plain rest.
+     */
+    private fun withCircuitsChanged(state: AppState, workoutId: String, edit: (Workout) -> Workout): AppState {
+        val changed = editWorkout(state, workoutId) { edit(it).withMemberOrder() }
+        val timer = changed.restTimer ?: return changed
+        val circuits = changed.workouts.find { it.id == timer.workoutId }?.circuits.orEmpty()
+        return if (timer.circuitId == null || circuits.any { it.id == timer.circuitId }) changed
+            else changed.copy(restTimer = timer.copy(circuitId = null))
+    }
+
+    private fun checkCircuitMembers(memberIds: List<String>, rest: Int) {
+        ensure(memberIds.size in 2..MAX_CIRCUIT_MEMBERS, "A superset or circuit links 2–$MAX_CIRCUIT_MEMBERS exercises.")
+        ensure(memberIds.distinct().size == memberIds.size, "Each exercise can be in a superset or circuit once.")
+        SnapshotCodec.rest(rest)
+    }
+
+    private fun linkWorkoutExercises(state: AppState, action: Action.LinkWorkoutExercises): AppState {
+        SnapshotCodec.id(action.circuitId)
+        val workout = state.workouts.find { it.id == action.workoutId }
+            ?: throw RepositoryException("This workout no longer exists.")
+        checkCircuitMembers(action.memberIds, action.roundRestSeconds)
+        val existing = workout.circuits.find { it.id == action.circuitId }
+        if (existing != null && existing.memberIds == action.memberIds &&
+            existing.roundRestSeconds == action.roundRestSeconds) return state
+        ensure(existing != null || workout.circuits.size < MAX_CIRCUITS,
+            "A workout can hold at most $MAX_CIRCUITS supersets and circuits.")
+        val members = action.memberIds.map { id ->
+            workout.exercises.find { it.id == id } ?: throw RepositoryException("This exercise is not part of the workout.")
+        }
+        members.forEach { member ->
+            val name = member.exercise.name
+            ensure(member.exercise.measure != Measure.CARDIO, "$name is cardio, which is timed as a total rather than " +
+                "in sets, so it can't be part of a superset or circuit.")
+            ensure(member.hasGoal(), "Give $name a set goal first, so its rounds can be counted.")
+            workout.circuitOf(member.id)?.let { other ->
+                ensure(other.id == action.circuitId, "$name is already in another ${other.noun.lowercase()}.")
+            }
+        }
+        // Members sit together where the first of them is, in the order given; nothing else changes place.
+        val ids = workout.exercises.map { it.id }
+        val first = action.memberIds.minOf { ids.indexOf(it) }
+        val before = ids.take(first).filterNot { it in action.memberIds }
+        val after = ids.drop(first).filterNot { it in action.memberIds }
+        val order = before + action.memberIds + after
+        val circuit = Circuit(action.circuitId, action.memberIds, action.roundRestSeconds)
+        return withCircuitsChanged(state, workout.id) {
+            it.copy(exercises = order.map { id -> it.exercises.first { e -> e.id == id } },
+                circuits = if (existing == null) it.circuits + circuit
+                    else it.circuits.map { c -> if (c.id == circuit.id) circuit else c })
+        }
+    }
+
+    private fun savePlanCircuit(state: AppState, action: Action.SavePlanCircuit): AppState {
+        val circuit = action.circuit
+        SnapshotCodec.id(circuit.id)
+        checkCircuitMembers(circuit.memberIds, circuit.roundRestSeconds)
+        val routine = state.scheduledRoutines(action.phase).find { it.id == action.routineId }
+            ?: throw RepositoryException("This routine is no longer on this phase's week.")
+        val planned = state.plannedExercises(routine, action.phase)
+        val saved = state.planCircuits.filter { it.phase == action.phase && it.routineId == routine.id }
+        val before = saved.find { it.circuit.id == circuit.id }?.circuit?.memberIds.orEmpty()
+        circuit.memberIds.forEach { id ->
+            val member = planned.find { it.slotId == id }
+            // A member no longer planned (removed, or set aside by gear) may stay while it was already in this
+            // circuit: it is dormant, and comes back with its exercise. Only new members must be planned now.
+            if (member == null) {
+                ensure(id in before, "This exercise is no longer in ${routine.name}.")
+                return@forEach
+            }
+            val definition = library(state, member.exerciseId)
+            ensure(definition.measure != Measure.CARDIO, "${definition.name} is cardio, which is timed as a total " +
+                "rather than in sets, so it can't be part of a superset or circuit.")
+        }
+        ensure(circuit.memberIds.count { id -> planned.any { it.slotId == id } } >= 2,
+            "A superset needs two exercises that are in ${routine.name} now.")
+        val plannedIds = planned.map { it.slotId }.toSet()
+        saved.filter { it.circuit.id != circuit.id }.forEach { other ->
+            // Another circuit still in use keeps its exercises; a dormant one gives them up.
+            val active = other.circuit.memberIds.count { it in plannedIds } >= 2
+            ensure(!active || other.circuit.memberIds.none { it in circuit.memberIds },
+                "An exercise can be in only one superset or circuit.")
+        }
+        ensure(saved.any { it.circuit.id == circuit.id } || state.planCircuits.size < MAX_PLAN_ADDITIONS,
+            "There are too many saved supersets and circuits.")
+        val entry = PlanCircuit(action.phase, routine.id, circuit)
+        val updated = state.planCircuits.mapNotNull { other ->
+            when {
+                other.phase != action.phase || other.routineId != routine.id -> other
+                other.circuit.id == circuit.id -> entry
+                else -> other.copy(circuit = other.circuit.copy(memberIds = other.circuit.memberIds - circuit.memberIds.toSet()))
+                    .takeIf { it.circuit.memberIds.size >= 2 }
+            }
+        }
+        return state.copy(planCircuits = if (saved.any { it.circuit.id == circuit.id }) updated else updated + entry)
+    }
+
+    /** A routine's circuits: existing, non-cardio exercises of the routine, each in one circuit, IDs unique. */
+    private fun checkRoutineCircuits(state: AppState, exercises: List<RoutineExercise>, circuits: List<Circuit>) {
+        ensure(circuits.size <= MAX_CIRCUITS, "A routine can hold at most $MAX_CIRCUITS supersets and circuits.")
+        ensure(circuits.map { it.id }.distinct().size == circuits.size, "Each superset or circuit needs its own ID.")
+        ensure(circuits.flatMap { it.memberIds }.distinct().size == circuits.sumOf { it.memberIds.size },
+            "An exercise can be in only one superset or circuit.")
+        val listed = exercises.map { it.exerciseId }.toSet()
+        circuits.forEach { circuit ->
+            SnapshotCodec.id(circuit.id)
+            checkCircuitMembers(circuit.memberIds, circuit.roundRestSeconds)
+            circuit.memberIds.forEach { id ->
+                ensure(id in listed, "A superset or circuit refers to an exercise that isn't in the routine.")
+                val definition = library(state, id)
+                ensure(definition.measure != Measure.CARDIO, "${definition.name} is cardio, which is timed as a " +
+                    "total rather than in sets, so it can't be part of a superset or circuit.")
+            }
+        }
+    }
 
     private fun editWorkout(state: AppState, id: String, edit: (Workout) -> Workout): AppState {
         ensure(state.workouts.any { it.id == id }, "This workout no longer exists.")

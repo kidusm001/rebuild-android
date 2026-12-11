@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import com.rebuild.R
 import com.rebuild.domain.Action
 import com.rebuild.domain.RestTimer
+import com.rebuild.domain.restLengthSeconds
 import com.rebuild.ui.theme.Motion
 import com.rebuild.ui.theme.Numerals
 import kotlinx.coroutines.delay
@@ -119,7 +120,8 @@ internal fun RestBar(
     val we = env.state.workouts.find { it.id == timer.workoutId }?.exercises?.find { it.id == timer.exerciseId }
     // A short pause inside a rest-pause set isn't the rest between sets, so it has no rest progress.
     val pause = timer.shortPause
-    val total = we?.restSeconds?.takeIf { it > 0 && !pause }
+    // A round's rest in a superset or circuit runs for the round's time, not the exercise's own.
+    val total = env.state.workouts.find { it.id == timer.workoutId }?.restLengthSeconds(timer)?.takeIf { it > 0 && !pause }
     var editing by rememberSaveable(timer.id) { mutableStateOf(false) }
     var barHeight by remember { mutableIntStateOf(0) }
     val window = barWindow()
