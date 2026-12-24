@@ -13,6 +13,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.geometry.Rect
@@ -54,6 +55,7 @@ class MeasuredDeviceTest {
     private lateinit var store: InMemorySnapshots
     private var keyboard: SoftwareKeyboardController? = null
     @Volatile private var imeBottom = 0
+    @Volatile private var imeTarget = 0
     private var scaledFont = false
 
     /** The monotonic clock the stopwatch reads; each test moves it by hand. */
@@ -110,7 +112,8 @@ class MeasuredDeviceTest {
         val content: @Composable () -> Unit = {
             keyboard = LocalSoftwareKeyboardController.current
             val bottom = WindowInsets.ime.getBottom(LocalDensity.current)
-            SideEffect { imeBottom = bottom }
+            val target = WindowInsets.imeAnimationTarget.getBottom(LocalDensity.current)
+            SideEffect { imeBottom = bottom; imeTarget = target }
             RebuildApp(ui, FakePlatform(), clock = { FIXED_NOW }, monotonic = ::reading)
         }
         if (restoration != null) restoration.setContent(content) else rule.setContent(content)
@@ -174,8 +177,16 @@ class MeasuredDeviceTest {
         rule.waitForIdle()
     }
 
+    /**
+     * Types into [tag], then waits out the keyboard that focusing a field brings up: it moves the controls as it slides
+     * in, and on a slow emulator the next tap could land where its button no longer was.
+     */
     private fun type(tag: String, text: String) {
+        val opensKeyboard = imeBottom > 0 ||
+            rule.onAllNodes(hasTestTag(tag) and isFocused()).fetchSemanticsNodes().isEmpty()
         scrolled(tag).performTextReplacement(text)
+        rule.waitForIdle()
+        if (opensKeyboard) rule.awaitImeSettled({ imeBottom }, { imeTarget })
         rule.waitForIdle()
     }
 
