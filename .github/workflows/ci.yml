@@ -28,6 +28,15 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # Robolectric's Android builds, about 450 MB: kept between runs so Maven Central can't rate-limit the tests.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('.github/scripts/robolectric.sha512') }}
+
+      - name: Fetch Robolectric's Android builds
+        run: .github/scripts/fetch_robolectric.sh
+
       # The screenshot tour is part of the unit tests: with REBUILD_SCREENS set it renders every main screen in light,
       # dark, 200% text and landscape with Robolectric.
       - name: Unit tests and screenshot tour

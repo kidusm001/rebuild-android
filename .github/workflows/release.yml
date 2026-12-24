@@ -69,6 +69,17 @@ jobs:
           echo "SHA=$SHA" >> "$GITHUB_ENV"
           echo "skip=false" >> "$GITHUB_OUTPUT"
 
+      # Robolectric's Android builds, about 450 MB: kept between runs so Maven Central can't rate-limit the tests.
+      - uses: actions/cache@v4
+        if: steps.decide.outputs.skip != 'true'
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('.github/scripts/robolectric.sha512') }}
+
+      - name: Fetch Robolectric's Android builds
+        if: steps.decide.outputs.skip != 'true'
+        run: .github/scripts/fetch_robolectric.sh
+
       - name: Restore the signing key
         if: steps.decide.outputs.skip != 'true'
         env:
