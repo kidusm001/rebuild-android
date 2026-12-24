@@ -4,6 +4,15 @@ Every version installs over the one before it with the same signing key and keep
 on, release APKs are built and published by [GitHub Actions](.github/workflows/release.yml); notes for each are in
 [docs/releases](docs/releases/).
 
+## 0.9.0 (version code 35)
+- Supersets and circuits: link two or more exercises in the plan, in a routine, or during a workout. Sets rotate
+  between them and rest comes after each round instead of after each exercise. Each exercise keeps its own sets,
+  targets, records and charts.
+- The dock, rest bar, countdown notification and widget show which exercise is next, and linked exercises stay
+  together when you reorder them.
+- Fix groups afterwards in History: link or unlink exercises and change the round rest without touching logged sets.
+- Backups made by this version need 0.9.0 or newer to restore. Backups from earlier versions still restore here.
+
 ## 0.8.0 (version code 34)
 - Mid-exercise drop sets: once a loaded working set is logged, the dock's Warm-up chip flips to Drop. Toggling Drop
   highlights the target set in the ledger with a live drop slot, prefills from last time's matching drop when
