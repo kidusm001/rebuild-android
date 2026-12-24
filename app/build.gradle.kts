@@ -14,8 +14,8 @@ android {
         applicationId = "com.rebuild"
         minSdk = 26
         targetSdk = 35
-        versionCode = 34
-        versionName = "0.8.0"
+        versionCode = 35
+        versionName = "0.9.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     // Every Rebuild APK is signed with the same key, so each one installs over the last and keeps its data. Locally
