@@ -1,8 +1,8 @@
 package com.rebuild.data
 
 import android.content.Context
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -45,7 +45,12 @@ class ColdLoadDeviceTest {
         try {
             ActivityScenario.launch(MainActivity::class.java).use {
                 try {
-                    rule.onNodeWithText("Opening your saved workouts").assertIsDisplayed()
+                    // A freshly booted emulator can compose the text a moment before its first frame lays it out. The
+                    // lock keeps the loading screen up, so waiting for that frame can't miss it.
+                    rule.waitUntil(timeoutMillis = 10_000) {
+                        rule.onAllNodes(hasText("Opening your saved workouts")).fetchSemanticsNodes().size == 1 &&
+                            rule.onNodeWithText("Opening your saved workouts").isDisplayed()
+                    }
                     rule.onNodeWithText("Get started").assertDoesNotExist()
                     rule.onNodeWithTag("start-scheduled").assertDoesNotExist()
                     rule.onNodeWithTag("log-set").assertDoesNotExist()
