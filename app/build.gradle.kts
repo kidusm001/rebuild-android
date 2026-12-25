@@ -57,6 +57,11 @@ android {
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
 
+// The emulator test runner is a set of separate host tools that the Android Gradle Plugin resolves by itself.
+configurations.matching { it.name.startsWith("_internal-unified-test-platform") }.configureEach {
+    dependencyConstraints.add(project.dependencies.constraints.create("com.google.guava:guava:33.7.2-jre"))
+}
+
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.03.01"))
     implementation("androidx.activity:activity-compose:1.10.1")
@@ -84,4 +89,10 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4-accessibility")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+    // Robolectric and the accessibility checks ask for older versions of these. Only tests use them; the app doesn't.
+    constraints {
+        testImplementation("org.bouncycastle:bcprov-jdk18on:1.85")
+        testImplementation("com.google.guava:guava:33.7.2-jre")
+        androidTestImplementation("com.google.guava:guava:33.7.2-android")
+    }
 }
